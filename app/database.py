@@ -275,6 +275,14 @@ CREATE TABLE IF NOT EXISTS usuarios_cajas (
     creado_en   TIMESTAMPTZ     NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS tokens_revocados (
+    jti         VARCHAR(64) PRIMARY KEY,
+    expira_en   TIMESTAMPTZ NOT NULL,
+    revocado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tokens_revocados_expira ON tokens_revocados (expira_en);
+
 -- ── clientes ───────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS clientes (
     id          SERIAL          PRIMARY KEY,

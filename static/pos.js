@@ -19,9 +19,25 @@ let clienteDocumentoConsultado = "";
 let clienteDatosAutocompletados = null;
 let scanBuffer = "";          // buffer del scanner HID
 let scanTimer  = null;
+let cierreEnProceso = false;
+let logoutEnProceso = false;
+let cierreElementoEnfocado = null;
+let paginaHistorialRecibos = 1;
+const recibosPorPagina = 50;
+let historialRecibosTrigger = null;
+let ticketEsCopia = false;
+let ticketOrigenCopia = null;
 
 // ── Init ──────────────────────────────────────────────────────
 window.addEventListener("DOMContentLoaded", () => {
+    document.getElementById("topbarActions")?.addEventListener("click", manejarAccionHeader);
+    document.getElementById("historialRecibosOverlay")?.addEventListener("keydown", mantenerFocoHistorialRecibos);
+    document.getElementById("btnConfirmarCierre")?.addEventListener("click", confirmarCierre);
+    document.getElementById("cierreOverlay")?.addEventListener("click", event => {
+        if (event.target === event.currentTarget) cerrarModalCierre();
+    });
+    document.getElementById("btnCerrarModalCierre")?.addEventListener("click", cerrarModalCierre);
+    document.getElementById("btnCancelarCierre")?.addEventListener("click", cerrarModalCierre);
     if (token && usuario) {
         mostrarPOS();
     }
@@ -29,6 +45,32 @@ window.addEventListener("DOMContentLoaded", () => {
     document.addEventListener("keydown", onKeyDown);
     agregarCuota();
 });
+
+function manejarAccionHeader(event) {
+    const boton = event.target.closest("button[data-action]");
+    if (!boton) return;
+
+    switch (boton.dataset.action) {
+        case "summary":
+            verResumen();
+            break;
+        case "receipt-history":
+            abrirHistorialRecibos();
+            break;
+        case "open-drawer":
+            abrirCaja();
+            break;
+        case "backoffice":
+            abrirBackoffice();
+            break;
+        case "close-register":
+            mostrarCierre();
+            break;
+        case "logout":
+            logout();
+            break;
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════
 // LOGIN
@@ -70,17 +112,47 @@ async function doLogin() {
     }
 }
 
-function logout() {
-    if (!confirm("¿Cerrar sesión?")) return;
+async function logout(forzar = false) {
+    if (logoutEnProceso) return;
+    if (!forzar && !confirm("¿Cerrar sesión?")) return;
+    logoutEnProceso = true;
+    const tokenParaRevocar = token;
     token = null; usuario = null; carrito = [];
     localStorage.removeItem("pos_token");
     localStorage.removeItem("pos_usuario");
+    localStorage.removeItem("admin_token");
+    localStorage.removeItem("admin_usuario");
     document.getElementById("posScreen").classList.add("hidden");
     document.getElementById("loginScreen").classList.remove("hidden");
+    document.getElementById("resumenOverlay").classList.add("hidden");
+    document.getElementById("historialRecibosOverlay").classList.add("hidden");
+    document.getElementById("cierreOverlay").classList.add("hidden");
+    document.getElementById("cierreNotas").value = "";
+    cierreEnProceso = false;
+    cierreElementoEnfocado = null;
     document.getElementById("loginUsuario").value = "";
     document.getElementById("loginPin").value = "";
     document.getElementById("loginError").textContent = "";
     document.getElementById("loginUsuario").focus();
+    if (tokenParaRevocar) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 5000);
+        try {
+            const respuesta = await fetch(`${API}/logout`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${tokenParaRevocar}` },
+                signal: controller.signal,
+            });
+            if (!respuesta.ok && respuesta.status !== 401) {
+                toast("Sesión cerrada en este navegador, pero no se pudo revocar en el servidor.", "warning");
+            }
+        } catch {
+            toast("Sesión cerrada en este navegador, pero no se pudo revocar en el servidor.", "warning");
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+    logoutEnProceso = false;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -91,7 +163,13 @@ async function mostrarPOS() {
     document.getElementById("loginScreen").classList.add("hidden");
     document.getElementById("posScreen").classList.remove("hidden");
     document.getElementById("userNombre").textContent = usuario.nombre;
-    document.getElementById("userRol").textContent    = usuario.rol === "admin" ? "Admin" : "Cajero";
+    const etiquetaRol = usuario.rol === "admin" ? "Administrador" : "Cajero";
+    const userRole = document.getElementById("userRol");
+    userRole.textContent = etiquetaRol;
+    const nombreNormalizado = usuario.nombre.trim().toLocaleLowerCase();
+    userRole.hidden = usuario.rol === "admin"
+        ? ["admin", "administrador"].includes(nombreNormalizado)
+        : nombreNormalizado === "cajero";
     document.getElementById("backofficeBtn").classList.toggle("hidden", usuario.rol !== "admin");
 
     renderCarrito();
@@ -108,7 +186,7 @@ function abrirBackoffice() {
 
 async function enviarComandoCaja(permitirSeleccion = false) {
     if (!navigator.usb) {
-        throw new Error("Este navegador no permite abrir la caja por USB. Use Chrome o Edge.");
+        throw new Error("WebUSB no está disponible. Abra el POS en Chrome o Edge desde localhost o una dirección HTTPS.");
     }
 
     let impresora = (await navigator.usb.getDevices()).find(d =>
@@ -123,7 +201,7 @@ async function enviarComandoCaja(permitirSeleccion = false) {
         });
     }
     if (!impresora) {
-        throw new Error("Primero configure la impresora USB con el botón Abrir caja");
+        throw new Error("No hay una impresora USB autorizada. Use «Abrir cajón» y seleccione una impresora compatible.");
     }
 
     if (!impresora.opened) {
@@ -169,9 +247,16 @@ async function enviarComandoCaja(permitirSeleccion = false) {
 async function abrirCaja() {
     try {
         await enviarComandoCaja(true);
-        toast("Orden enviada para abrir la caja", "success");
+        toast("Pulso USB enviado al cajón. Esto no abre un turno ni registra saldo inicial.", "success");
     } catch (e) {
-        if (e.name === "NotFoundError") return;
+        if (e.name === "NotFoundError") {
+            toast("No seleccionaste una impresora USB; no se envió ninguna orden.", "warning");
+            return;
+        }
+        if (e.name === "SecurityError") {
+            toast("El navegador bloqueó el acceso USB. Permite el dispositivo y usa Chrome/Edge en localhost o HTTPS.", "error");
+            return;
+        }
         toast(e.message || "No fue posible abrir la caja", "error");
     }
 }
@@ -184,7 +269,7 @@ async function cargarCatalogo() {
         const r = await fetch(`${API}/productos`, {
             headers: { Authorization: `Bearer ${token}` },
         });
-        if (r.status === 401) { logout(); return; }
+        if (r.status === 401) { logout(true); return; }
         _catalogoCompleto = await r.json();
         renderCatalogoCategorias();
         renderCatalogo(_catalogoCompleto);
@@ -290,7 +375,7 @@ async function buscarPorBarcode(codigo) {
         const r = await fetch(`${API}/producto/barcode/${encodeURIComponent(codigo)}`, {
             headers: { Authorization: `Bearer ${token}` },
         });
-        if (r.status === 401) { logout(); return; }
+        if (r.status === 401) { logout(true); return; }
         if (r.status === 409) {
             const d = await r.json();
             toast(`Sin stock: ${d.producto?.nombre || codigo}`, "error");
@@ -551,7 +636,7 @@ async function buscarClienteCredito() {
             `${API}/clientes/buscar?documento=${encodeURIComponent(documento)}`,
             { headers: { Authorization: `Bearer ${token}` } },
         );
-        if (respuesta.status === 401) { logout(); return; }
+        if (respuesta.status === 401) { logout(true); return; }
         const data = await respuesta.json();
         if (campoDocumento.value.trim() !== documento) return;
         if (respuesta.status === 404) {
@@ -702,7 +787,7 @@ async function cobrar() {
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
             body: JSON.stringify(cuerpo),
         });
-        if (r.status === 401) { logout(); return; }
+        if (r.status === 401) { logout(true); return; }
         const data = await r.json();
         if (!r.ok) throw new Error(data.error || "Error al registrar venta");
 
@@ -747,12 +832,16 @@ async function cobrar() {
 // TICKET / RECIBO
 // ═══════════════════════════════════════════════════════════════
 
-async function mostrarTicket(ventaId, cambioVenta = 0) {
+async function mostrarTicket(ventaId, cambioVenta = 0, esCopia = false) {
+    ticketEsCopia = esCopia;
+    if (!esCopia) ticketOrigenCopia = null;
     try {
         const r = await fetch(`${API}/venta/${ventaId}`, {
             headers: { Authorization: `Bearer ${token}` },
         });
-        const { venta, items } = await r.json();
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "No se pudo cargar el recibo");
+        const { venta, items } = data;
 
         // Número y cabecera
         document.getElementById("ticketNumero").textContent  = ventaId;
@@ -804,25 +893,35 @@ async function mostrarTicket(ventaId, cambioVenta = 0) {
 
         // Cambio
         const cambioRow = document.getElementById("ticketCambioRow");
-        if (venta.metodo_pago === "efectivo" && cambioVenta > 0) {
-            document.getElementById("ticketCambio").textContent = fmtTicket(cambioVenta);
+        const cambio = cambioVenta === null ? Number(venta.cambio || 0) : Number(cambioVenta || 0);
+        if (venta.metodo_pago === "efectivo" && cambio > 0) {
+            document.getElementById("ticketCambio").textContent = fmtTicket(cambio);
             cambioRow.style.display = "flex";
         } else {
             cambioRow.style.display = "none";
         }
 
+        document.getElementById("ticketCopiaLabel").style.display = esCopia ? "block" : "none";
+        document.getElementById("ticketImprimirBtn").textContent = esCopia ? "🖨️ Reimprimir copia" : "🖨️ Imprimir";
+        document.getElementById("ticketCerrarBtn").textContent = esCopia ? "Volver al historial" : "+ Nueva venta";
         document.getElementById("ticketOverlay").classList.remove("hidden");
         document.getElementById("btnCobrar").disabled    = false;
         document.getElementById("btnCobrar").textContent = "Cobrar";
+        if (esCopia) document.getElementById("ticketImprimirBtn").focus();
 
     } catch (e) {
+        toast(e.message || "No se pudo cargar el recibo", "error");
         cerrarTicket();
     }
 }
 
 function cerrarTicket() {
     document.getElementById("ticketOverlay").classList.add("hidden");
-    focusScanner();
+    const origen = ticketEsCopia ? ticketOrigenCopia : null;
+    ticketEsCopia = false;
+    ticketOrigenCopia = null;
+    if (origen?.isConnected) origen.focus();
+    else focusScanner();
 }
 
 function fechaLocal(fecha) {
@@ -834,6 +933,140 @@ function fechaLocal(fecha) {
 
 function imprimirTicket() {
     window.print();
+}
+
+function abrirHistorialRecibos() {
+    const hoy = fechaLocal(new Date());
+    historialRecibosTrigger = document.activeElement;
+    const desde = document.getElementById("reciboDesde");
+    const hasta = document.getElementById("reciboHasta");
+    if (!desde.value) desde.value = hoy;
+    if (!hasta.value) hasta.value = hoy;
+    document.getElementById("historialRecibosOverlay").classList.remove("hidden");
+    document.getElementById("reciboBuscarNumero").focus();
+    buscarHistorialRecibos(null, 1);
+}
+
+function cerrarHistorialRecibos() {
+    document.getElementById("historialRecibosOverlay").classList.add("hidden");
+    if (historialRecibosTrigger?.isConnected) historialRecibosTrigger.focus();
+    else focusScanner();
+    historialRecibosTrigger = null;
+}
+
+function mantenerFocoHistorialRecibos(event) {
+    if (event.key !== "Tab") return;
+    const dialogo = event.currentTarget;
+    const controles = [...dialogo.querySelectorAll('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .filter(control => control.getClientRects().length > 0);
+    if (!controles.length) return;
+    const primero = controles[0];
+    const ultimo = controles[controles.length - 1];
+    if (event.shiftKey && document.activeElement === primero) {
+        event.preventDefault();
+        ultimo.focus();
+    } else if (!event.shiftKey && document.activeElement === ultimo) {
+        event.preventDefault();
+        primero.focus();
+    }
+}
+
+async function buscarHistorialRecibos(event, pagina = 1) {
+    event?.preventDefault();
+    const desde = document.getElementById("reciboDesde").value;
+    const hasta = document.getElementById("reciboHasta").value;
+    const numero = document.getElementById("reciboBuscarNumero").value.trim();
+    const estado = document.getElementById("reciboHistorialEstado");
+    const tbody = document.getElementById("reciboHistorialFilas");
+    const paginaLabel = document.getElementById("reciboHistorialPagina");
+    document.getElementById("reciboHistorialAnterior").disabled = true;
+    document.getElementById("reciboHistorialSiguiente").disabled = true;
+    paginaLabel.textContent = "";
+    estado.textContent = "";
+    tbody.replaceChildren();
+
+    if (numero && !/^\d+$/.test(numero)) {
+        estado.textContent = "Ingresa un número de venta válido.";
+        return;
+    }
+    if (!numero && (!desde || !hasta || desde > hasta)) {
+        estado.textContent = "Selecciona un rango de fechas válido.";
+        return;
+    }
+
+    const parametros = new URLSearchParams({
+        page: String(pagina),
+        per_page: String(recibosPorPagina),
+    });
+    if (numero) parametros.set("venta_id", numero);
+    else {
+        parametros.set("desde", desde);
+        parametros.set("hasta", hasta);
+    }
+
+    estado.textContent = "Buscando recibos…";
+    try {
+        const respuesta = await fetch(`${API}/ventas/recibos?${parametros.toString()}`, {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await respuesta.json();
+        if (respuesta.status === 401) {
+            logout(true);
+            return;
+        }
+        if (!respuesta.ok) throw new Error(data.error || "No se pudo consultar el historial");
+
+        data.ventas.forEach(venta => {
+            const fila = document.createElement("tr");
+            const celdas = [
+                `#${venta.id}`,
+                `${venta.fecha} ${venta.hora}`,
+                venta.cajero,
+                venta.tipo_venta === "mayoreo" ? "Mayoreo" : "Detal",
+            ];
+            celdas.forEach((valor, indice) => {
+                const celda = document.createElement("td");
+                celda.textContent = valor;
+                if (indice === 0) celda.className = "receipt-number";
+                fila.appendChild(celda);
+            });
+            const total = document.createElement("td");
+            total.className = "receipt-total";
+            total.textContent = `$${fmt(venta.total)}`;
+            fila.appendChild(total);
+
+            const accion = document.createElement("td");
+            const boton = document.createElement("button");
+            boton.type = "button";
+            boton.className = "tbtn tbtn-receipts";
+            boton.textContent = "Reimprimir copia";
+            boton.setAttribute("aria-label", `Reimprimir copia de la venta ${venta.id}`);
+            boton.addEventListener("click", () => imprimirCopiaRecibo(venta.id));
+            accion.appendChild(boton);
+            fila.appendChild(accion);
+            tbody.appendChild(fila);
+        });
+
+        paginaHistorialRecibos = data.page;
+        const totalPaginas = Math.max(1, Math.ceil(data.total / data.per_page));
+        estado.textContent = data.total
+            ? `${data.total} venta(s) activa(s) encontradas.`
+            : "No se encontraron ventas activas con esos datos.";
+        paginaLabel.textContent = `Página ${data.page} de ${totalPaginas}`;
+        document.getElementById("reciboHistorialAnterior").disabled = data.page <= 1;
+        document.getElementById("reciboHistorialSiguiente").disabled = data.page >= totalPaginas;
+    } catch (e) {
+        estado.textContent = e.message;
+    }
+}
+
+function cambiarPaginaRecibos(delta) {
+    buscarHistorialRecibos(null, paginaHistorialRecibos + delta);
+}
+
+function imprimirCopiaRecibo(ventaId) {
+    ticketOrigenCopia = document.activeElement;
+    mostrarTicket(Number(ventaId), null, true);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -850,7 +1083,7 @@ async function verResumen() {
         const r = await fetch(`${API}/ventas/hoy`, {
             headers: { Authorization: `Bearer ${token}` },
         });
-        if (r.status === 401) { logout(); return; }
+        if (r.status === 401) { logout(true); return; }
         const { resumen, ultimas, top_productos } = await r.json();
 
         cont.innerHTML = `
@@ -913,33 +1146,61 @@ async function verResumen() {
 async function mostrarCierre() {
     const overlay = document.getElementById("cierreOverlay");
     const cont    = document.getElementById("cierreResumen");
+    const boton   = document.getElementById("btnConfirmarCierre");
+    if (cierreEnProceso) return;
+    cierreElementoEnfocado = document.activeElement;
     cont.innerHTML = "<p style='color:#6b7280;text-align:center;padding:12px'>Cargando...</p>";
+    document.getElementById("cierreNotas").value = "";
+    document.getElementById("cierreAlcance").textContent =
+        `Este resumen corresponde a ${usuario.nombre}. Solo incluye sus ventas de contado y abonos registrados hoy; no representa una apertura de turno.`;
+    boton.disabled = true;
     overlay.classList.remove("hidden");
 
     try {
-        const r = await fetch(`${API}/ventas/hoy`, {
+        const r = await fetch(`${API}/cierre-caja/resumen`, {
             headers: { Authorization: `Bearer ${token}` },
         });
-        const { resumen } = await r.json();
+        if (r.status === 401) {
+            logout(true);
+            return;
+        }
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "No se pudo cargar el resumen de cierre");
+        const { resumen } = data;
         cont.innerHTML = `
         <div class="resumen-section" style="font-size:0.82rem">
-            <div class="resumen-fila"><span>Ventas del día</span><strong>${resumen.total_ventas}</strong></div>
-            <div class="resumen-fila"><span>Detal</span><span>$${fmt(resumen.total_detal)}</span></div>
-            <div class="resumen-fila"><span>Mayoreo</span><span>$${fmt(resumen.total_mayoreo)}</span></div>
-            <div class="resumen-fila"><span>💵 Efectivo</span><span>$${fmt(resumen.efectivo)}</span></div>
-            <div class="resumen-fila"><span>💳 Tarjeta</span><span>$${fmt(resumen.tarjeta)}</span></div>
-            <div class="resumen-fila"><span>📱 Transferencia</span><span>$${fmt(resumen.transferencia)}</span></div>
+            <div class="resumen-fila"><span>Operaciones contabilizadas</span><strong>${resumen.total_transacciones}</strong></div>
+            <div class="resumen-fila"><span>💵 Efectivo</span><span>$${fmt(resumen.total_efectivo)}</span></div>
+            <div class="resumen-fila"><span>💳 Tarjeta</span><span>$${fmt(resumen.total_tarjeta)}</span></div>
+            <div class="resumen-fila"><span>📱 Transferencia</span><span>$${fmt(resumen.total_transferencia)}</span></div>
             <div class="resumen-fila" style="font-weight:800;font-size:1rem;padding-top:8px;border-top:1px solid #e2e8f0">
-                <span>Total general</span>
+                <span>Total a registrar</span>
                 <span style="color:#22c55e">$${fmt(resumen.total_general)}</span>
             </div>
         </div>`;
+        document.getElementById("cierreNotas").focus();
     } catch (e) {
         cont.innerHTML = `<p style="color:#ef4444">Error: ${e.message}</p>`;
+    } finally {
+        if (!cierreEnProceso && document.getElementById("cierreOverlay").classList.contains("hidden") === false) {
+            boton.disabled = false;
+        }
     }
 }
 
+function cerrarModalCierre() {
+    if (cierreEnProceso) return;
+    document.getElementById("cierreOverlay").classList.add("hidden");
+    if (cierreElementoEnfocado?.isConnected) cierreElementoEnfocado.focus();
+    cierreElementoEnfocado = null;
+}
+
 async function confirmarCierre() {
+    if (cierreEnProceso) return;
+    cierreEnProceso = true;
+    const boton = document.getElementById("btnConfirmarCierre");
+    boton.disabled = true;
+    boton.textContent = "Registrando cierre…";
     const notas = document.getElementById("cierreNotas").value.trim();
     try {
         const r = await fetch(`${API}/cierre-caja`, {
@@ -947,12 +1208,20 @@ async function confirmarCierre() {
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
             body: JSON.stringify({ notas }),
         });
-        if (!r.ok) throw new Error((await r.json()).error);
-        toast("Cierre registrado correctamente", "success");
+        if (r.status === 401) {
+            logout(true);
+            return;
+        }
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "No se pudo registrar el cierre");
         document.getElementById("cierreOverlay").classList.add("hidden");
-        setTimeout(logout, 1500);
+        toast(`Cierre #${data.cierre_id} registrado para ${usuario.nombre}. Cerrando sesión…`, "success");
+        logout(true);
     } catch (e) {
         toast("Error en cierre: " + e.message, "error");
+        cierreEnProceso = false;
+        boton.disabled = false;
+        boton.textContent = "Registrar cierre y salir";
     }
 }
 
@@ -971,10 +1240,13 @@ function onKeyDown(e) {
 
     // Escape cierra modales abiertos
     if (e.key === "Escape") {
-        ["ticketOverlay","resumenOverlay","cierreOverlay"].forEach(id => {
-            document.getElementById(id)?.classList.add("hidden");
-        });
-        focusScanner();
+        cerrarModalCierre();
+        const ticketAbierto = !document.getElementById("ticketOverlay").classList.contains("hidden");
+        if (ticketAbierto) cerrarTicket();
+        document.getElementById("resumenOverlay")?.classList.add("hidden");
+        const historialAbierto = !document.getElementById("historialRecibosOverlay").classList.contains("hidden");
+        if (historialAbierto) cerrarHistorialRecibos();
+        else if (!ticketAbierto) focusScanner();
         return;
     }
 

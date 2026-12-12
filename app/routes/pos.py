@@ -17,6 +17,7 @@ PRODUCTOS (POS + backoffice)
 VENTAS
   POST   /venta                       procesar venta (detal o mayoreo)
   GET    /venta/<id>                  detalle + ticket
+  GET    /ventas/recibos               historial para reimprimir recibos
   GET    /ventas/hoy                  resumen del día
   PUT    /venta/<id>/anular           anular venta [admin]
 
@@ -38,8 +39,9 @@ import io
 import math
 import re
 import unicodedata
-from flask import Blueprint, request, jsonify, Response
-from openpyxl import load_workbook
+from flask import Blueprint, request, jsonify, Response, send_file
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
 from psycopg.errors import UniqueViolation
 from zipfile import BadZipFile
@@ -80,6 +82,22 @@ def login():
         "token": token,
         "usuario": {"id": user["id"], "nombre": user["nombre"], "rol": user["rol"]},
     })
+
+
+@pos_bp.route("/logout", methods=["POST"])
+@login_required
+def cerrar_sesion():
+    db = get_db()
+    with db.cursor() as cur:
+        cur.execute(
+            """INSERT INTO tokens_revocados (jti, expira_en)
+               VALUES (%s, to_timestamp(%s))
+               ON CONFLICT (jti) DO NOTHING""",
+            (request.auth_jti, request.auth_exp),
+        )
+        cur.execute("DELETE FROM tokens_revocados WHERE expira_en <= NOW()")
+    db.commit()
+    return jsonify({"message": "Sesión cerrada"})
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -542,8 +560,9 @@ def detalle_venta(venta_id: int):
                FROM   ventas v
                JOIN   usuarios_cajas u ON u.id = v.usuario_id
                LEFT JOIN clientes c ON c.id = v.cliente_id
-               WHERE  v.id = %s""",
-            (venta_id,),
+               WHERE  v.id = %s
+                 AND (%s = 'admin' OR v.usuario_id = %s)""",
+            (venta_id, request.user_rol, request.user_id),
         )
         venta = cur.fetchone()
         if not venta:
@@ -1533,45 +1552,415 @@ def ventas_historial():
     })
 
 
+@pos_bp.route("/ventas/recibos", methods=["GET"])
+@login_required
+def historial_recibos():
+    """Ventas activas para reimpresión; cajeros solo consultan sus ventas."""
+    venta_id = request.args.get("venta_id", "").strip()
+    if venta_id:
+        try:
+            venta_id = int(venta_id)
+        except ValueError:
+            return jsonify({"error": "El número de venta debe ser un entero"}), 400
+        if venta_id < 1:
+            return jsonify({"error": "El número de venta debe ser mayor que cero"}), 400
+
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        per_page = min(100, max(1, int(request.args.get("per_page", 50))))
+    except ValueError:
+        return jsonify({"error": "La paginación no es válida"}), 400
+    offset = (page - 1) * per_page
+
+    condiciones = ["v.anulada = FALSE"]
+    parametros = []
+    if request.user_rol != "admin":
+        condiciones.append("v.usuario_id = %s")
+        parametros.append(request.user_id)
+    if venta_id:
+        condiciones.append("v.id = %s")
+        parametros.append(venta_id)
+    else:
+        desde = request.args.get("desde") or date.today().isoformat()
+        hasta = request.args.get("hasta") or desde
+        try:
+            fecha_desde = date.fromisoformat(desde)
+            fecha_hasta = date.fromisoformat(hasta)
+        except ValueError:
+            return jsonify({"error": "Las fechas deben tener formato YYYY-MM-DD"}), 400
+        if fecha_hasta < fecha_desde:
+            return jsonify({"error": "La fecha final no puede ser anterior a la inicial"}), 400
+        condiciones.extend([
+            "(v.fecha AT TIME ZONE 'America/Bogota')::date >= %s",
+            "(v.fecha AT TIME ZONE 'America/Bogota')::date <= %s",
+        ])
+        parametros.extend([desde, hasta])
+
+    where = " AND ".join(condiciones)
+    db = get_db()
+    with db.cursor() as cur:
+        cur.execute(f"SELECT COUNT(*) AS total FROM ventas v WHERE {where}", parametros)
+        total = cur.fetchone()["total"]
+        cur.execute(
+            f"""SELECT v.id,
+                       to_char(v.fecha AT TIME ZONE 'America/Bogota', 'DD/MM/YYYY') AS fecha,
+                       to_char(v.fecha AT TIME ZONE 'America/Bogota', 'HH24:MI') AS hora,
+                       u.nombre AS cajero,
+                       v.tipo_venta, v.tipo_pago, v.metodo_pago, v.total
+                FROM ventas v
+                JOIN usuarios_cajas u ON u.id = v.usuario_id
+                WHERE {where}
+                ORDER BY v.fecha DESC, v.id DESC
+                LIMIT %s OFFSET %s""",
+            parametros + [per_page, offset],
+        )
+        ventas = cur.fetchall()
+
+    return jsonify({
+        "ventas": [dict(venta) for venta in ventas],
+        "page": page,
+        "per_page": per_page,
+        "total": total,
+    })
+
+
 # ═══════════════════════════════════════════════════════════════
-# CIERRE DE CAJA
+# REPORTES
 # ═══════════════════════════════════════════════════════════════
 
-@pos_bp.route("/cierre-caja", methods=["POST"])
-@login_required
-def cierre_caja():
-    d  = request.get_json(silent=True) or {}
+def _validar_rango_reportes(desde, hasta):
+    if not desde:
+        desde = date.today().isoformat()
+    if not hasta:
+        hasta = desde
+    try:
+        fecha_desde = date.fromisoformat(desde)
+        fecha_hasta = date.fromisoformat(hasta)
+    except ValueError:
+        return None, None, "Las fechas deben tener formato YYYY-MM-DD"
+    if fecha_hasta < fecha_desde:
+        return None, None, "La fecha final no puede ser anterior a la inicial"
+    if (fecha_hasta - fecha_desde).days > 366:
+        return None, None, "El rango máximo permitido es de 366 días"
+    return desde, hasta, None
+
+
+def _obtener_reporte(desde, hasta):
     db = get_db()
     with db.cursor() as cur:
         cur.execute(
             """SELECT
-                COUNT(*) FILTER (WHERE tipo_pago = 'contado')
-                  + (SELECT COUNT(*) FROM abonos_cartera a
-                     WHERE a.usuario_id = %s
-                       AND a.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date) AS total_transacciones,
-                COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'efectivo' THEN total ELSE 0 END), 0)
-                  + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
-                              WHERE a.usuario_id = %s AND a.metodo_pago = 'efectivo'
-                                AND a.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date), 0) AS total_efectivo,
-                COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'tarjeta' THEN total ELSE 0 END), 0)
-                  + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
-                              WHERE a.usuario_id = %s AND a.metodo_pago = 'tarjeta'
-                                AND a.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date), 0) AS total_tarjeta,
-                COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'transferencia' THEN total ELSE 0 END), 0)
-                  + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
-                              WHERE a.usuario_id = %s AND a.metodo_pago = 'transferencia'
-                                AND a.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date), 0) AS total_transferencia,
-                COALESCE(SUM(CASE WHEN tipo_pago = 'contado' THEN total ELSE 0 END), 0)
-                  + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
-                              WHERE a.usuario_id = %s
-                                AND a.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date), 0) AS total_general
+                 COUNT(*) AS transacciones,
+                 COALESCE(SUM(subtotal), 0) AS ventas_brutas,
+                 COALESCE(SUM(descuento), 0) AS descuentos,
+                 COALESCE(SUM(total), 0) AS ventas_netas,
+                 COALESCE(SUM(CASE WHEN tipo_venta='detal' THEN total ELSE 0 END), 0) AS detal,
+                 COALESCE(SUM(CASE WHEN tipo_venta='mayoreo' THEN total ELSE 0 END), 0) AS mayoreo,
+                 COALESCE(SUM(CASE WHEN metodo_pago='efectivo' THEN total ELSE 0 END), 0) AS efectivo,
+                 COALESCE(SUM(CASE WHEN metodo_pago='tarjeta' THEN total ELSE 0 END), 0) AS tarjeta,
+                 COALESCE(SUM(CASE WHEN metodo_pago='transferencia' THEN total ELSE 0 END), 0) AS transferencia,
+                 COALESCE(SUM(CASE WHEN metodo_pago='mixto' THEN total ELSE 0 END), 0) AS mixto,
+                 COALESCE(SUM(CASE WHEN tipo_pago='credito' THEN total ELSE 0 END), 0) AS credito
                FROM ventas
-               WHERE fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date
-                 AND usuario_id  = %s
-                 AND anulada     = FALSE""",
-            (request.user_id,) * 6,
+               WHERE fecha::date BETWEEN %s::date AND %s::date
+                 AND anulada = FALSE""",
+            (desde, hasta),
         )
-        res = cur.fetchone()
+        resumen = cur.fetchone()
+
+        cur.execute(
+            """SELECT COALESCE(SUM(dv.cantidad), 0) AS unidades,
+                      COALESCE(SUM(dv.subtotal -
+                                   dv.cantidad * COALESCE(p.costo, 0)), 0) AS utilidad
+               FROM detalle_ventas dv
+               JOIN ventas v ON v.id = dv.venta_id
+               JOIN productos p ON p.id = dv.producto_id
+               WHERE v.fecha::date BETWEEN %s::date AND %s::date
+                 AND v.anulada = FALSE""",
+            (desde, hasta),
+        )
+        rentabilidad = cur.fetchone()
+
+        cur.execute(
+            """WITH ventas_dia AS (
+                   SELECT to_char(v.fecha AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD') AS fecha,
+                          COUNT(*) AS transacciones,
+                          COALESCE(SUM(v.total), 0) AS total
+                     FROM ventas v
+                    WHERE v.fecha::date BETWEEN %s::date AND %s::date
+                      AND v.anulada = FALSE
+                    GROUP BY to_char(v.fecha AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD')
+               ),
+               unidades_dia AS (
+                   SELECT to_char(v.fecha AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD') AS fecha,
+                          COALESCE(SUM(dv.cantidad), 0) AS unidades
+                     FROM detalle_ventas dv
+                     JOIN ventas v ON v.id = dv.venta_id
+                    WHERE v.fecha::date BETWEEN %s::date AND %s::date
+                      AND v.anulada = FALSE
+                    GROUP BY to_char(v.fecha AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD')
+               )
+               SELECT vd.fecha, vd.transacciones, vd.total,
+                      COALESCE(ud.unidades, 0) AS unidades
+                 FROM ventas_dia vd
+                 LEFT JOIN unidades_dia ud ON ud.fecha = vd.fecha
+                ORDER BY vd.fecha""",
+            (desde, hasta, desde, hasta),
+        )
+        tendencia = cur.fetchall()
+
+        cur.execute(
+            """WITH ventas_cajero AS (
+                   SELECT v.usuario_id, u.nombre AS cajero,
+                          COUNT(*) AS transacciones,
+                          COALESCE(SUM(v.total), 0) AS total
+                     FROM ventas v
+                     JOIN usuarios_cajas u ON u.id = v.usuario_id
+                    WHERE v.fecha::date BETWEEN %s::date AND %s::date
+                      AND v.anulada = FALSE
+                    GROUP BY v.usuario_id, u.nombre
+               ),
+               unidades_cajero AS (
+                   SELECT v.usuario_id,
+                          COALESCE(SUM(dv.cantidad), 0) AS unidades
+                     FROM detalle_ventas dv
+                     JOIN ventas v ON v.id = dv.venta_id
+                    WHERE v.fecha::date BETWEEN %s::date AND %s::date
+                      AND v.anulada = FALSE
+                    GROUP BY v.usuario_id
+               )
+               SELECT vc.cajero, vc.transacciones, vc.total,
+                      COALESCE(uc.unidades, 0) AS unidades
+                 FROM ventas_cajero vc
+                 LEFT JOIN unidades_cajero uc ON uc.usuario_id = vc.usuario_id
+                ORDER BY vc.total DESC""",
+            (desde, hasta, desde, hasta),
+        )
+        cajeros = cur.fetchall()
+
+        cur.execute(
+            """SELECT COALESCE(c.nombre, 'Sin categoría') AS categoria,
+                      COUNT(DISTINCT dv.venta_id) AS ventas,
+                      COALESCE(SUM(dv.cantidad), 0) AS unidades,
+                      COALESCE(SUM(dv.subtotal), 0) AS total,
+                      COALESCE(SUM(dv.subtotal - dv.cantidad * COALESCE(p.costo, 0)), 0) AS utilidad
+               FROM detalle_ventas dv
+               JOIN ventas v ON v.id = dv.venta_id
+               JOIN productos p ON p.id = dv.producto_id
+               LEFT JOIN categorias c ON c.id = p.categoria_id
+               WHERE v.fecha::date BETWEEN %s::date AND %s::date
+                 AND v.anulada = FALSE
+               GROUP BY COALESCE(c.nombre, 'Sin categoría')
+               ORDER BY total DESC""",
+            (desde, hasta),
+        )
+        categorias = cur.fetchall()
+
+        cur.execute(
+            """SELECT dv.nombre_snapshot AS nombre,
+                      COALESCE(p.referencia, '') AS referencia,
+                      COALESCE(p.talla, '') AS talla,
+                      COALESCE(p.color, '') AS color,
+                      COALESCE(SUM(dv.cantidad), 0) AS unidades,
+                      COALESCE(SUM(dv.subtotal), 0) AS total,
+                      COALESCE(SUM(dv.subtotal - dv.cantidad * COALESCE(p.costo, 0)), 0) AS utilidad
+               FROM detalle_ventas dv
+               JOIN ventas v ON v.id = dv.venta_id
+               JOIN productos p ON p.id = dv.producto_id
+               WHERE v.fecha::date BETWEEN %s::date AND %s::date
+                 AND v.anulada = FALSE
+               GROUP BY dv.nombre_snapshot, p.referencia, p.talla, p.color
+               ORDER BY unidades DESC
+               LIMIT 10""",
+            (desde, hasta),
+        )
+        mas_vendidos = cur.fetchall()
+
+        cur.execute(
+            """SELECT dv.nombre_snapshot AS nombre,
+                      COALESCE(p.referencia, '') AS referencia,
+                      COALESCE(p.talla, '') AS talla,
+                      COALESCE(p.color, '') AS color,
+                      COALESCE(SUM(dv.cantidad), 0) AS unidades,
+                      COALESCE(SUM(dv.subtotal), 0) AS total
+               FROM detalle_ventas dv
+               JOIN ventas v ON v.id = dv.venta_id
+               JOIN productos p ON p.id = dv.producto_id
+               WHERE v.fecha::date BETWEEN %s::date AND %s::date
+                 AND v.anulada = FALSE
+               GROUP BY dv.nombre_snapshot, p.referencia, p.talla, p.color
+               ORDER BY unidades ASC, total ASC
+               LIMIT 10""",
+            (desde, hasta),
+        )
+        menos_vendidos = cur.fetchall()
+
+    utilidad = rentabilidad["utilidad"]
+    ventas_netas = resumen["ventas_netas"]
+    margen = (float(utilidad) / float(ventas_netas) * 100) if float(ventas_netas) else 0
+
+    return {
+        "desde": desde,
+        "hasta": hasta,
+        "resumen": dict(resumen),
+        "unidades": rentabilidad["unidades"],
+        "utilidad": utilidad,
+        "margen": round(margen, 2),
+        "ticket_promedio": round(float(ventas_netas) / int(resumen["transacciones"]), 2)
+                           if resumen["transacciones"] else 0,
+        "tendencia": [dict(r) for r in tendencia],
+        "cajeros": [dict(r) for r in cajeros],
+        "categorias": [dict(r) for r in categorias],
+        "mas_vendidos": [dict(r) for r in mas_vendidos],
+        "menos_vendidos": [dict(r) for r in menos_vendidos],
+    }
+
+
+@pos_bp.route("/reportes", methods=["GET"])
+@login_required
+@admin_required
+def reportes():
+    desde, hasta, error = _validar_rango_reportes(
+        request.args.get("desde"), request.args.get("hasta")
+    )
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(_obtener_reporte(desde, hasta))
+
+
+@pos_bp.route("/reportes/excel", methods=["GET"])
+@login_required
+@admin_required
+def reportes_excel():
+    desde, hasta, error = _validar_rango_reportes(
+        request.args.get("desde"), request.args.get("hasta")
+    )
+    if error:
+        return jsonify({"error": error}), 400
+
+    reporte = _obtener_reporte(desde, hasta)
+    libro = Workbook()
+    hoja = libro.active
+    hoja.title = "Resumen"
+    hoja.append(["Reporte de ventas", desde, hasta])
+    hoja.append(["Ventas netas", float(reporte["resumen"]["ventas_netas"])])
+    hoja.append(["Ventas brutas", float(reporte["resumen"]["ventas_brutas"])])
+    hoja.append(["Descuentos", float(reporte["resumen"]["descuentos"])])
+    hoja.append(["Transacciones", reporte["resumen"]["transacciones"]])
+    hoja.append(["Unidades", reporte["unidades"]])
+    hoja.append(["Ticket promedio", reporte["ticket_promedio"]])
+    hoja.append(["Utilidad estimada", float(reporte["utilidad"])])
+    hoja.append(["Margen estimado (%)", reporte["margen"]])
+    for cell in hoja[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="4F46E5")
+
+    hojas = [
+        ("Cajeros", ["Cajero", "Transacciones", "Unidades", "Total"], reporte["cajeros"],
+         lambda r: [r["cajero"], r["transacciones"], r["unidades"], float(r["total"])]),
+        ("Categorias", ["Categoría", "Ventas", "Unidades", "Total", "Utilidad"], reporte["categorias"],
+         lambda r: [r["categoria"], r["ventas"], r["unidades"], float(r["total"]), float(r["utilidad"])]),
+        ("Mas vendidos", ["Producto", "Referencia", "Talla", "Color", "Unidades", "Total", "Utilidad"], reporte["mas_vendidos"],
+         lambda r: [r["nombre"], r["referencia"], r["talla"], r["color"], r["unidades"], float(r["total"]), float(r["utilidad"])]),
+        ("Menos vendidos", ["Producto", "Referencia", "Talla", "Color", "Unidades", "Total"], reporte["menos_vendidos"],
+         lambda r: [r["nombre"], r["referencia"], r["talla"], r["color"], r["unidades"], float(r["total"])]),
+        ("Tendencia", ["Fecha", "Transacciones", "Unidades", "Total"], reporte["tendencia"],
+         lambda r: [r["fecha"], r["transacciones"], r["unidades"], float(r["total"])]),
+    ]
+    for titulo, encabezados, filas, convertir in hojas:
+        ws = libro.create_sheet(titulo)
+        ws.append(encabezados)
+        for cell in ws[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="4F46E5")
+        for fila in filas:
+            ws.append(convertir(fila))
+        ws.freeze_panes = "A2"
+        for columna in ws.columns:
+            ancho = min(42, max(len(str(celda.value or "")) + 2 for celda in columna))
+            ws.column_dimensions[columna[0].column_letter].width = ancho
+
+    salida = io.BytesIO()
+    libro.save(salida)
+    salida.seek(0)
+    return send_file(
+        salida,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=f"reporte-{desde}-a-{hasta}.xlsx",
+    )
+
+
+# ═══════════════════════════════════════════════════════════════
+# CIERRE DE CAJA
+# ═══════════════════════════════════════════════════════════════
+
+def _resumen_cierre_usuario(cur, usuario_id):
+    cur.execute(
+        """WITH ventas_usuario AS (
+               SELECT COUNT(*) FILTER (WHERE tipo_pago = 'contado') AS transacciones,
+                      COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'efectivo'
+                                        THEN total ELSE 0 END), 0) AS efectivo,
+                      COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'tarjeta'
+                                        THEN total ELSE 0 END), 0) AS tarjeta,
+                      COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'transferencia'
+                                        THEN total ELSE 0 END), 0) AS transferencia,
+                      COALESCE(SUM(CASE WHEN tipo_pago = 'contado' THEN total ELSE 0 END), 0) AS total
+                 FROM ventas
+                WHERE (fecha AT TIME ZONE 'America/Bogota')::date
+                        = (NOW() AT TIME ZONE 'America/Bogota')::date
+                  AND usuario_id = %s
+                  AND anulada = FALSE
+           ),
+           abonos_usuario AS (
+               SELECT COUNT(*) AS transacciones,
+                      COALESCE(SUM(a.monto_efectivo), 0) AS efectivo,
+                      COALESCE(SUM(a.monto_tarjeta), 0) AS tarjeta,
+                      COALESCE(SUM(a.monto_transferencia), 0) AS transferencia,
+                      COALESCE(SUM(a.monto), 0) AS total
+                 FROM abonos_cartera a
+                WHERE a.usuario_id = %s
+                  AND (a.fecha AT TIME ZONE 'America/Bogota')::date
+                        = (NOW() AT TIME ZONE 'America/Bogota')::date
+                  AND NOT EXISTS (
+                      SELECT 1 FROM reversiones_abonos r WHERE r.abono_id = a.id
+                  )
+           )
+           SELECT v.transacciones + a.transacciones AS total_transacciones,
+                  v.efectivo + a.efectivo AS total_efectivo,
+                  v.tarjeta + a.tarjeta AS total_tarjeta,
+                  v.transferencia + a.transferencia AS total_transferencia,
+                  v.total + a.total AS total_general
+             FROM ventas_usuario v
+             CROSS JOIN abonos_usuario a""",
+        (usuario_id, usuario_id),
+    )
+    return cur.fetchone()
+
+
+@pos_bp.route("/cierre-caja/resumen", methods=["GET"])
+@login_required
+def resumen_cierre_caja():
+    """Previsualiza solo los movimientos del usuario autenticado, en hora de Bogotá."""
+    db = get_db()
+    with db.cursor() as cur:
+        resumen = _resumen_cierre_usuario(cur, request.user_id)
+    return jsonify({"cajero": request.user_nombre, "resumen": dict(resumen)})
+
+
+@pos_bp.route("/cierre-caja", methods=["POST"])
+@login_required
+def cierre_caja():
+    d = request.get_json(silent=True) or {}
+    if not isinstance(d, dict):
+        return jsonify({"error": "Datos de cierre inválidos"}), 400
+    notas = d.get("notas", "")
+    if not isinstance(notas, str) or len(notas) > 1000:
+        return jsonify({"error": "Las notas deben ser texto de hasta 1000 caracteres"}), 400
+
+    db = get_db()
+    with db.cursor() as cur:
+        res = _resumen_cierre_usuario(cur, request.user_id)
 
         cur.execute(
             """INSERT INTO cierres_caja
@@ -1586,7 +1975,7 @@ def cierre_caja():
                 res["total_tarjeta"],
                 res["total_transferencia"],
                 res["total_general"],
-                d.get("notas", ""),
+                notas.strip(),
             ),
         )
         cierre_id = cur.fetchone()["id"]

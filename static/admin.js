@@ -16,6 +16,7 @@ let _carteraCuentas = [];
 let _carteraCuentaEditar = null;
 let _carteraCuentaSeguimiento = null;
 let _carteraVistaActual = "resumen";
+let _carteraModalOrigen = null;
 
 // ── Init ─────────────────────────────────────────────────────
 window.addEventListener("DOMContentLoaded", () => {
@@ -62,13 +63,34 @@ async function doLogin() {
     }
 }
 
-function doLogout() {
-    if (!confirm("¿Cerrar sesión?")) return;
+async function doLogout(forzar = false) {
+    if (!forzar && !confirm("¿Cerrar sesión?")) return;
+    const tokenParaRevocar = _token;
     _token = null; _usuario = null;
     localStorage.removeItem("admin_token");
     localStorage.removeItem("admin_usuario");
+    localStorage.removeItem("pos_token");
+    localStorage.removeItem("pos_usuario");
     document.getElementById("adminScreen").classList.add("hidden");
     document.getElementById("loginScreen").style.display = "flex";
+    if (!tokenParaRevocar) return;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+        const response = await fetch(`${API}/logout`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tokenParaRevocar}` },
+            signal: controller.signal,
+        });
+        if (!response.ok && response.status !== 401) {
+            toast("Sesión cerrada en este navegador, pero no se pudo revocar en el servidor.", "warning");
+        }
+    } catch {
+        toast("Sesión cerrada en este navegador, pero no se pudo revocar en el servidor.", "warning");
+    } finally {
+        clearTimeout(timeout);
+    }
 }
 
 function mostrarAdmin() {
@@ -92,6 +114,7 @@ function showPage(page) {
         dashboard:  renderDashboard,
         inventario: renderInventario,
         ventas:     renderVentas,
+        reportes:   renderReportes,
         cartera:    renderCartera,
         clientes:   renderClientes,
         usuarios:   renderUsuarios,
@@ -249,6 +272,158 @@ async function renderDashboard() {
     } catch (e) {
         main.innerHTML = errorState(e.message);
     }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// REPORTES
+// ═══════════════════════════════════════════════════════════════
+
+async function renderReportes(desde, hasta) {
+    const main = document.getElementById("mainContent");
+    main.innerHTML = spinner("Cargando reportes…");
+
+    if (!desde) desde = isoHoy();
+    if (!hasta) hasta = isoHoy();
+
+    try {
+        const data = await api("GET", `/reportes?desde=${desde}&hasta=${hasta}`);
+        const r = data.resumen;
+        const tendenciaMax = Math.max(...data.tendencia.map(d => Number(d.total)), 1);
+
+        main.innerHTML = `
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div class="page-title">📈 Reportes</div>
+            <div class="page-subtitle">Análisis comercial del ${desde} al ${hasta}</div>
+          </div>
+          <div class="print-hide" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-success btn-sm" onclick="exportarReporteExcel('${desde}','${hasta}')">📊 Exportar Excel</button>
+            <button class="btn btn-primary btn-sm" onclick="imprimirReporte()">🖨️ Imprimir / PDF</button>
+          </div>
+        </div>
+
+        <div class="print-hide" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:6px;font-size:.8rem;">
+            <label style="color:var(--muted);">Desde</label>
+            <input class="inp" style="width:150px;" type="date" id="reporteDesde" value="${desde}"
+                   onchange="renderReportes(this.value,document.getElementById('reporteHasta').value)">
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;font-size:.8rem;">
+            <label style="color:var(--muted);">Hasta</label>
+            <input class="inp" style="width:150px;" type="date" id="reporteHasta" value="${hasta}"
+                   onchange="renderReportes(document.getElementById('reporteDesde').value,this.value)">
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick="renderReportes('${isoHoy()}','${isoHoy()}')">Hoy</button>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card accent"><div class="kpi-val">$${fmt(r.ventas_netas)}</div><div class="kpi-lbl">Ventas netas</div></div>
+          <div class="kpi-card green"><div class="kpi-val">${r.transacciones}</div><div class="kpi-lbl">Transacciones</div></div>
+          <div class="kpi-card"><div class="kpi-val">$${fmt(data.ticket_promedio)}</div><div class="kpi-lbl">Ticket promedio</div></div>
+          <div class="kpi-card"><div class="kpi-val">${data.unidades}</div><div class="kpi-lbl">Unidades vendidas</div></div>
+          <div class="kpi-card yellow"><div class="kpi-val">$${fmt(r.descuentos)}</div><div class="kpi-lbl">Descuentos</div></div>
+          <div class="kpi-card green"><div class="kpi-val">$${fmt(data.utilidad)}</div><div class="kpi-lbl">Utilidad estimada</div></div>
+          <div class="kpi-card"><div class="kpi-val">${fmtMoney(data.margen)}%</div><div class="kpi-lbl">Margen estimado</div></div>
+          <div class="kpi-card"><div class="kpi-val">$${fmt(r.credito)}</div><div class="kpi-lbl">Ventas a crédito</div></div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,.8fr);gap:14px;">
+          <div class="chart-wrap">
+            <div class="chart-title">📅 Tendencia de ventas</div>
+            ${data.tendencia.length ? `
+              <div class="bar-chart" style="height:150px;">
+                ${data.tendencia.map(d => `
+                  <div class="bar-item" title="${d.fecha}: $${fmt(d.total)}">
+                    <div style="font-size:.58rem;color:var(--muted);">$${fmt(d.total)}</div>
+                    <div class="bar-fill" style="height:${Math.max(4, Number(d.total)/tendenciaMax*110)}px;"></div>
+                    <div class="bar-lbl">${d.fecha.slice(5)}</div>
+                  </div>`).join("")}
+              </div>` : emptyState("Sin ventas en el período")}
+          </div>
+          <div class="chart-wrap">
+            <div class="chart-title">💳 Métodos de pago</div>
+            ${[
+              ["Efectivo", r.efectivo],
+              ["Tarjeta", r.tarjeta],
+              ["Transferencia", r.transferencia],
+              ["Mixto", r.mixto],
+            ].map(([nombre, valor]) => `
+              <div style="display:flex;justify-content:space-between;font-size:.8rem;padding:7px 0;border-bottom:1px solid var(--border);">
+                <span>${nombre}</span><strong>$${fmt(valor)}</strong>
+              </div>`).join("")}
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+          ${tablaReporte("Por cajero", ["Cajero","Ventas","Unidades","Total"], data.cajeros.map(c =>
+            [esc(c.cajero), c.transacciones, c.unidades, `$${fmt(c.total)}`
+          ]))}
+          ${tablaReporte("Por categoría", ["Categoría","Ventas","Unidades","Total","Utilidad"], data.categorias.map(c =>
+            [esc(c.categoria), c.ventas, c.unidades, `$${fmt(c.total)}`, `$${fmt(c.utilidad)}`
+          ]))}
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+          ${tablaReporte("🏆 Más vendidos", ["Producto","Talla","Color","Unidades","Total","Utilidad"], data.mas_vendidos.map(p =>
+            [esc(p.nombre), esc(p.talla || "—"), esc(p.color || "—"), p.unidades, `$${fmt(p.total)}`, `$${fmt(p.utilidad)}`
+          ]))}
+          ${tablaReporte("📉 Menos vendidos", ["Producto","Talla","Color","Unidades","Total"], data.menos_vendidos.map(p =>
+            [esc(p.nombre), esc(p.talla || "—"), esc(p.color || "—"), p.unidades, `$${fmt(p.total)}`
+          ]))}
+        </div>`;
+    } catch (e) {
+        main.innerHTML = errorState(e.message);
+    }
+}
+
+function tablaReporte(titulo, encabezados, filas) {
+    return `
+    <div class="table-wrap">
+      <div class="table-toolbar"><span class="table-toolbar-title">${titulo}</span></div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr>${encabezados.map(h => `<th>${h}</th>`).join("")}</tr></thead>
+          <tbody>
+            ${filas.length ? filas.map(fila =>
+              `<tr>${fila.map((valor, i) => `<td ${i === fila.length - 1 ? 'style="font-weight:700;color:var(--success);"' : ""}>${valor}</td>`).join("")}</tr>`
+            ).join("") : `<tr><td colspan="${encabezados.length}" style="text-align:center;padding:18px;color:var(--muted);">Sin datos</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+async function exportarReporteExcel(desde, hasta) {
+    try {
+        const r = await fetch(`${API}/reportes/excel?desde=${desde}&hasta=${hasta}`, {
+            headers: { Authorization: `Bearer ${_token}` },
+        });
+        if (r.status === 401) { doLogout(true); throw new Error("Sesión expirada"); }
+        if (!r.ok) {
+            const data = await r.json();
+            throw new Error(data.error || "No se pudo exportar el reporte");
+        }
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `reporte-${desde}-a-${hasta}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        toast("Reporte Excel descargado", "success");
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+function imprimirReporte() {
+    document.body.classList.add("report-printing");
+    window.addEventListener("afterprint", () => {
+        document.body.classList.remove("report-printing");
+    }, { once: true });
+    window.print();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -636,12 +811,27 @@ async function renderCartera() {
         <div class="cartera-page-header">
           <div class="page-title">📒 Cartera</div>
           <div class="page-subtitle">Saldos, vencimientos, abonos y estados de cuenta</div>
-          <nav class="cartera-tabs" role="tablist" aria-label="Secciones de cartera">
-            <button id="carteraTab-resumen" class="cartera-tab" role="tab" aria-selected="true" aria-controls="carteraVista-resumen" onclick="seleccionarCarteraVistaAdmin('resumen')">Resumen</button>
-            <button id="carteraTab-registrar" class="cartera-tab" role="tab" aria-selected="false" aria-controls="carteraVista-registrar" onclick="seleccionarCarteraVistaAdmin('registrar')">Registrar saldo</button>
-            <button id="carteraTab-importar" class="cartera-tab" role="tab" aria-selected="false" aria-controls="carteraVista-importar" onclick="seleccionarCarteraVistaAdmin('importar')">Importar cartera</button>
-            <button id="carteraTab-cuentas" class="cartera-tab" role="tab" aria-selected="false" aria-controls="carteraVista-cuentas" onclick="seleccionarCarteraVistaAdmin('cuentas')">Cuentas y abonos</button>
+        </div>
+        <div class="cartera-toolbar">
+          <nav class="cartera-tabs" role="tablist" aria-label="Vistas de cartera">
+            <button id="carteraTab-resumen" class="cartera-tab active" role="tab" tabindex="0"
+                    aria-selected="true" aria-controls="carteraVista-resumen"
+                    onclick="seleccionarCarteraVistaAdmin('resumen')" onkeydown="manejarTeclasCarteraAdmin(event)">Resumen</button>
+            <button id="carteraTab-cuentas" class="cartera-tab" role="tab" tabindex="-1"
+                    aria-selected="false" aria-controls="carteraVista-cuentas"
+                    onclick="seleccionarCarteraVistaAdmin('cuentas')" onkeydown="manejarTeclasCarteraAdmin(event)">Cuentas y abonos</button>
           </nav>
+          <div class="cartera-actions" role="group" aria-label="Acciones de cartera">
+            <span class="cartera-actions-label">Acciones</span>
+            <button id="carteraRegistrarSaldoBtn" class="btn btn-ghost" type="button" aria-haspopup="dialog"
+                    aria-controls="modalSaldoCarteraOverlay" onclick="abrirModalSaldoCarteraAdmin()">
+              ＋ Registrar saldo
+            </button>
+            <button id="carteraImportarBtn" class="btn btn-ghost" type="button" aria-haspopup="dialog"
+                    aria-controls="modalImportarCarteraOverlay" onclick="abrirModalImportarCarteraAdmin()">
+              ↑ Importar cartera
+            </button>
+          </div>
         </div>
 
         <section id="carteraVista-resumen" class="cartera-vista" role="tabpanel" aria-labelledby="carteraTab-resumen">
@@ -685,48 +875,12 @@ async function renderCartera() {
           </div>
         </section>
 
-        <section id="carteraVista-registrar" class="cartera-vista hidden" role="tabpanel" aria-labelledby="carteraTab-registrar">
-          <div class="table-wrap">
-            <div class="table-toolbar"><span class="table-toolbar-title">Registrar saldo inicial</span></div>
-            <form onsubmit="registrarCarteraAnteriorAdmin(event)" style="padding:14px;">
-              <div class="cartera-entry-grid">
-                <input id="carteraNombreAdmin" class="inp" maxlength="150" placeholder="Nombre del cliente" required>
-                <input id="carteraDocumentoAdmin" class="inp" maxlength="40" placeholder="Cédula / documento" required>
-                <input id="carteraSaldoAdmin" type="number" min="0.01" step="0.01" class="inp" placeholder="Saldo pendiente actual" required>
-                <input id="carteraVencimientoAdmin" type="date" class="inp" aria-label="Fecha de vencimiento" required>
-                <input id="carteraDescripcionAdmin" class="inp" placeholder="Detalle (opcional)" style="grid-column:1/-1;">
-              </div>
-              <button class="btn btn-primary" type="submit" style="margin-top:9px;">Guardar saldo inicial</button>
-            </form>
-          </div>
-        </section>
-
-        <section id="carteraVista-importar" class="cartera-vista hidden" role="tabpanel" aria-labelledby="carteraTab-importar">
-          <div class="table-wrap">
-            <div class="table-toolbar"><span class="table-toolbar-title">Importar cartera vieja</span></div>
-            <form onsubmit="importarCarteraAdmin(event)" style="padding:14px;">
-              <div class="form-group">
-                <input id="carteraArchivoAdmin" class="inp" type="file" accept=".csv,.xlsx" required>
-              </div>
-              <div style="font-size:.72rem;color:var(--muted);margin-bottom:8px;">
-                Columnas: nombre, documento, saldo_pendiente y fecha_vencimiento (opcional).
-                Si falta el vencimiento, se asignan 30 días desde la importación.
-              </div>
-              <div style="display:flex;gap:8px;align-items:center;">
-                <button class="btn btn-primary" type="submit">Importar CSV / Excel</button>
-                <button class="btn btn-ghost" type="button" onclick="descargarPlantillaCarteraAdmin()">Descargar plantilla CSV</button>
-              </div>
-              <div id="carteraImportResultado" style="font-size:.75rem;margin-top:8px;"></div>
-            </form>
-          </div>
-        </section>
-
         <section id="carteraVista-cuentas" class="cartera-vista hidden" role="tabpanel" aria-labelledby="carteraTab-cuentas">
           <div class="table-wrap">
             <div class="table-toolbar"><span class="table-toolbar-title">Facturas, cuotas y abonos</span></div>
             <div class="cartera-table-scroll">
-              <table>
-                <thead><tr><th>Cliente</th><th>Origen</th><th>Vencimiento</th><th>Saldo inicial</th><th>Abonado</th><th>Pendiente</th><th>Cuotas / abonos</th><th>Seguimiento</th><th>Registrar abono</th></tr></thead>
+              <table class="cartera-accounts-table">
+                <thead><tr><th>Cliente</th><th>Origen</th><th>Vencimiento</th><th class="numeric-cell">Saldo inicial</th><th class="numeric-cell">Abonado</th><th class="numeric-cell">Pendiente</th><th>Cuotas / abonos</th><th>Seguimiento</th><th>Registrar abono</th></tr></thead>
                 <tbody id="carteraCuentasTbody"></tbody>
               </table>
             </div>
@@ -740,7 +894,7 @@ async function renderCartera() {
 }
 
 function seleccionarCarteraVistaAdmin(vista) {
-    const vistas = ["resumen", "registrar", "importar", "cuentas"];
+    const vistas = ["resumen", "cuentas"];
     if (!vistas.includes(vista)) return;
     _carteraVistaActual = vista;
     vistas.forEach(nombre => {
@@ -750,8 +904,23 @@ function seleccionarCarteraVistaAdmin(vista) {
         if (tab) {
             tab.classList.toggle("active", activa);
             tab.setAttribute("aria-selected", String(activa));
+            tab.tabIndex = activa ? 0 : -1;
         }
     });
+}
+
+function manejarTeclasCarteraAdmin(event) {
+    const tabs = ["resumen", "cuentas"];
+    const actual = tabs.findIndex(vista => document.activeElement?.id === `carteraTab-${vista}`);
+    let siguiente = actual;
+    if (event.key === "ArrowRight") siguiente = (actual + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") siguiente = (actual - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") siguiente = 0;
+    else if (event.key === "End") siguiente = tabs.length - 1;
+    else return;
+    event.preventDefault();
+    seleccionarCarteraVistaAdmin(tabs[siguiente]);
+    document.getElementById(`carteraTab-${tabs[siguiente]}`).focus();
 }
 
 function renderCarteraListas() {
@@ -798,6 +967,7 @@ function renderCarteraListas() {
         const cuotas = Array.isArray(c.cuotas) ? c.cuotas : [];
         const abonos = Array.isArray(c.abonos) ? c.abonos : [];
         const seguimientos = Array.isArray(c.seguimientos) ? c.seguimientos : [];
+        const totalCuotas = cuotas.reduce((total, cuota) => total + Number(cuota.monto || 0), 0);
         const titulo = c.origen === "venta" ? `Factura #${Number(c.venta_id)}` : "Saldo inicial";
         const listaAbonos = abonos.map(a => {
             const partes = [
@@ -831,31 +1001,52 @@ function renderCarteraListas() {
           <td><strong>${esc(c.cliente_nombre)}</strong><br><span style="color:var(--muted);font-size:.72rem;">${esc(c.cliente_documento)}</span></td>
           <td>${titulo}</td>
           <td>${esc(c.proximo_vencimiento || "—")}</td>
-          <td>$${fmtMoney(c.total)}</td>
-          <td>$${fmtMoney(abonado)}</td>
-          <td style="font-weight:700;color:${saldo > 0 ? "var(--danger)" : "var(--success)"};">${saldo > 0 ? `$${fmtMoney(saldo)}` : "Pagada"}</td>
-          <td style="min-width:190px;">
-            ${cuotas.length ? `<div style="display:flex;align-items:center;gap:5px;"><details><summary>${cuotas.length} cuota(s)</summary>${cuotas.map(q => `<div style="font-size:.72rem;padding:3px 0;">Cuota ${Number(q.numero)} · vence ${esc(q.vencimiento)} · $${fmtMoney(q.monto)} · abonado $${fmtMoney(q.abonado)}</div>`).join("")}</details>${saldo > 0 ? `<button class="btn btn-ghost btn-sm" type="button" onclick="editarCuotasAdmin(${Number(c.id)})">Editar</button>` : ""}</div>` : ""}
-            ${abonos.length ? `<details><summary>${abonos.length} abono(s)</summary>${listaAbonos}</details>` : "Sin abonos"}
+          <td class="numeric-cell">$${fmtMoney(c.total)}</td>
+          <td class="numeric-cell">$${fmtMoney(abonado)}</td>
+          <td class="numeric-cell" style="font-weight:700;color:${saldo > 0 ? "var(--danger)" : "var(--success)"};">${saldo > 0 ? `$${fmtMoney(saldo)}` : "Pagada"}</td>
+          <td class="cartera-account-details">
+            <div class="cartera-compact-summary">
+              <span>${cuotas.length} ${cuotas.length === 1 ? "cuota" : "cuotas"} · $${fmtMoney(totalCuotas)}</span>
+              <span class="muted">${abonos.length} ${abonos.length === 1 ? "abono registrado" : "abonos registrados"}</span>
+            </div>
+            <details class="cartera-detail-disclosure">
+              <summary class="cartera-detail-toggle" aria-controls="carteraDetalle-${Number(c.id)}">Detalle / Editar</summary>
+              <div id="carteraDetalle-${Number(c.id)}" class="cartera-detail-panel">
+                ${cuotas.length ? `<div><div class="cartera-detail-title">Cuotas</div>${cuotas.map(q => `<div class="cartera-detail-item">Cuota ${Number(q.numero)} · vence ${esc(q.vencimiento)} · $${fmtMoney(q.monto)} · abonado $${fmtMoney(q.abonado)}</div>`).join("")}${saldo > 0 ? `<button class="btn btn-ghost btn-sm" type="button" onclick="editarCuotasAdmin(${Number(c.id)})">Editar cuotas</button>` : ""}</div>` : ""}
+                ${abonos.length ? `<div><div class="cartera-detail-title">Abonos</div>${listaAbonos}</div>` : `<span class="muted">Sin abonos registrados</span>`}
+              </div>
+            </details>
           </td>
-          <td style="min-width:220px;">
-            ${seguimientos.length ? `<details><summary>${seguimientos.length} seguimiento(s)</summary>${listaSeguimientos}</details>` : `<span style="color:var(--muted);">Sin seguimiento</span>`}
-            <button class="btn btn-ghost btn-sm" type="button" style="margin-top:5px;" onclick="abrirSeguimientoAdmin(${Number(c.id)})">Registrar contacto</button>
+          <td>
+            <div class="cartera-follow-up">
+              ${seguimientos.length ? `<details><summary>${seguimientos.length} seguimiento(s)</summary>${listaSeguimientos}</details>` : `<span class="cartera-follow-up-empty">Sin seguimiento</span>`}
+              <button class="btn btn-ghost btn-sm" type="button" onclick="abrirSeguimientoAdmin(${Number(c.id)})">Registrar contacto</button>
+            </div>
           </td>
-          <td>${saldo > 0 ? `<div style="display:flex;min-width:250px;gap:5px;">
-            <input id="abonoMontoAdmin-${Number(c.id)}" type="number" min="0.01" max="${saldo}" step="0.01" class="inp" placeholder="Monto">
+          <td>${saldo > 0 ? `<form class="cartera-payment-form" novalidate onsubmit="registrarAbonoAdmin(event,${Number(c.id)})">
+            <div class="cartera-payment-controls">
+            <input id="abonoMontoAdmin-${Number(c.id)}" type="number" min="0.01" max="${saldo}" step="0.01" class="inp" placeholder="Monto" aria-label="Monto del abono" required>
             <select id="abonoMetodoAdmin-${Number(c.id)}" class="inp" aria-label="Método de pago" onchange="actualizarDesgloseAbonoAdmin(${Number(c.id)})">
               <option value="efectivo">Efectivo</option><option value="tarjeta">Tarjeta</option><option value="transferencia">Transferencia</option><option value="mixto">Mixto</option>
             </select>
-            <button class="btn btn-primary btn-sm" type="button" onclick="registrarAbonoAdmin(${Number(c.id)})">Abonar</button>
-          </div>
-          <div id="abonoDesglose-${Number(c.id)}" class="hidden" style="min-width:250px;margin-top:5px;">
-            <input id="abonoEfectivo-${Number(c.id)}" type="number" min="0" step="0.01" class="inp" placeholder="Efectivo" oninput="actualizarTotalMixtoAdmin(${Number(c.id)})" style="margin-bottom:4px;">
-            <input id="abonoTarjeta-${Number(c.id)}" type="number" min="0" step="0.01" class="inp" placeholder="Tarjeta" oninput="actualizarTotalMixtoAdmin(${Number(c.id)})" style="margin-bottom:4px;">
-            <input id="abonoTransferencia-${Number(c.id)}" type="number" min="0" step="0.01" class="inp" placeholder="Transferencia" oninput="actualizarTotalMixtoAdmin(${Number(c.id)})">
-          </div>` : "—"}</td>
+            <button class="btn btn-primary btn-sm" type="submit">Abonar</button>
+            </div>
+            <div id="abonoDesglose-${Number(c.id)}" class="cartera-mixed-breakdown hidden">
+              <input id="abonoEfectivo-${Number(c.id)}" type="number" min="0" step="0.01" class="inp" placeholder="Efectivo" aria-label="Monto en efectivo" oninput="actualizarTotalMixtoAdmin(${Number(c.id)})">
+              <input id="abonoTarjeta-${Number(c.id)}" type="number" min="0" step="0.01" class="inp" placeholder="Tarjeta" aria-label="Monto con tarjeta" oninput="actualizarTotalMixtoAdmin(${Number(c.id)})">
+              <input id="abonoTransferencia-${Number(c.id)}" type="number" min="0" step="0.01" class="inp" placeholder="Transferencia" aria-label="Monto por transferencia" oninput="actualizarTotalMixtoAdmin(${Number(c.id)})">
+            </div>
+            <div id="abonoError-${Number(c.id)}" class="cartera-payment-error" role="alert" aria-live="polite"></div>
+          </form>` : "—"}</td>
         </tr>`;
     }).join("") || `<tr><td colspan="9" style="text-align:center;padding:18px;color:var(--muted);">No hay cuentas que coincidan con el filtro</td></tr>`;
+    document.querySelectorAll("#carteraCuentasTbody .cartera-detail-disclosure").forEach(detalle => {
+        const resumen = detalle.querySelector("summary");
+        resumen.setAttribute("aria-expanded", String(detalle.open));
+        detalle.addEventListener("toggle", () => {
+            resumen.setAttribute("aria-expanded", String(detalle.open));
+        });
+    });
 }
 
 function filtrarCarteraAdmin() {
@@ -985,6 +1176,29 @@ function fechaLocalAdmin(fecha) {
     return `${anio}-${mes}-${dia}`;
 }
 
+function abrirModalSaldoCarteraAdmin() {
+    _carteraModalOrigen = document.activeElement;
+    document.getElementById("formCarteraAnteriorAdmin").reset();
+    document.getElementById("modalSaldoCarteraOverlay").classList.remove("hidden");
+    document.getElementById("carteraNombreAdmin").focus();
+}
+
+function abrirModalImportarCarteraAdmin() {
+    _carteraModalOrigen = document.activeElement;
+    document.getElementById("formImportarCarteraAdmin").reset();
+    const resultado = document.getElementById("carteraImportResultado");
+    resultado.textContent = "";
+    resultado.style.color = "";
+    document.getElementById("modalImportarCarteraOverlay").classList.remove("hidden");
+    document.getElementById("carteraArchivoAdmin").focus();
+}
+
+function cerrarModalCarteraAdmin(modalId) {
+    document.getElementById(modalId)?.classList.add("hidden");
+    if (_carteraModalOrigen?.isConnected) _carteraModalOrigen.focus();
+    _carteraModalOrigen = null;
+}
+
 async function registrarCarteraAnteriorAdmin(event) {
     event.preventDefault();
     const body = {
@@ -999,31 +1213,77 @@ async function registrarCarteraAnteriorAdmin(event) {
     try {
         await api("POST", "/cartera/anterior", body);
         toast("Saldo de cartera anterior registrado", "success");
-        renderCartera();
+        cerrarModalCarteraAdmin("modalSaldoCarteraOverlay");
+        await renderCartera();
+        document.getElementById("carteraRegistrarSaldoBtn")?.focus();
     } catch (e) {
         toast(e.message, "error");
     }
 }
 
-async function registrarAbonoAdmin(cuentaId) {
-    const monto = Number(document.getElementById(`abonoMontoAdmin-${cuentaId}`).value);
+function mostrarErrorAbonoAdmin(cuentaId, mensaje) {
+    const elemento = document.getElementById(`abonoError-${cuentaId}`);
+    if (elemento) elemento.textContent = mensaje;
+}
+
+async function registrarAbonoAdmin(event, cuentaId) {
+    event.preventDefault();
+    const formulario = event.currentTarget;
+    const boton = formulario.querySelector('button[type="submit"]');
+    const montoInput = document.getElementById(`abonoMontoAdmin-${cuentaId}`);
+    const saldoPendiente = Number(_carteraCuentas.find(c => Number(c.id) === cuentaId)?.saldo_pendiente);
     const metodo = document.getElementById(`abonoMetodoAdmin-${cuentaId}`).value;
+    let monto = Number(montoInput.value);
+    const invalidar = mensaje => {
+        mostrarErrorAbonoAdmin(cuentaId, mensaje);
+        (metodo === "mixto"
+            ? document.getElementById(`abonoEfectivo-${cuentaId}`)
+            : montoInput).focus();
+    };
+    if (!Number.isFinite(saldoPendiente) || saldoPendiente <= 0) {
+        invalidar("Esta cuenta no tiene un saldo pendiente válido.");
+        return;
+    }
+
     const body = { monto, metodo_pago: metodo };
     if (metodo === "mixto") {
+        const campos = ["Efectivo", "Tarjeta", "Transferencia"].map(medio =>
+            document.getElementById(`abono${medio}-${cuentaId}`).value.trim());
+        const partesIngresadas = campos.map(valor => valor === "" ? 0 : Number(valor));
+        if (partesIngresadas.some(valor => !Number.isFinite(valor) || valor < 0)) {
+            invalidar("Los importes del desglose deben ser números iguales o mayores que cero.");
+            return;
+        }
+        const partes = partesIngresadas.map(valor => Math.round(valor * 100) / 100);
         body.desglose = {
-            efectivo: Number(document.getElementById(`abonoEfectivo-${cuentaId}`).value || 0),
-            tarjeta: Number(document.getElementById(`abonoTarjeta-${cuentaId}`).value || 0),
-            transferencia: Number(document.getElementById(`abonoTransferencia-${cuentaId}`).value || 0),
+            efectivo: partes[0],
+            tarjeta: partes[1],
+            transferencia: partes[2],
         };
-        body.monto = Object.values(body.desglose).reduce((total, parte) => total + parte, 0);
+        monto = Math.round(partes.reduce((total, parte) => total + parte, 0) * 100) / 100;
+        body.monto = monto;
     }
+    if (!Number.isFinite(monto) || monto <= 0) {
+        invalidar("Ingresa un monto de abono mayor que cero.");
+        return;
+    }
+    if (Math.round(monto * 100) > Math.round(saldoPendiente * 100)) {
+        invalidar(`El abono no puede superar el saldo pendiente de $${fmtMoney(saldoPendiente)}.`);
+        return;
+    }
+    body.monto = Math.round(monto * 100) / 100;
+    mostrarErrorAbonoAdmin(cuentaId, "");
+    boton.disabled = true;
     try {
         const data = await api("POST", `/cartera/${cuentaId}/abonos`, body);
         toast(`Abono registrado · Saldo: $${fmtMoney(data.saldo_pendiente)}`, "success");
         await verReciboAbonoAdmin(cuentaId, data.abono_id);
         await renderCartera();
     } catch (e) {
+        mostrarErrorAbonoAdmin(cuentaId, e.message);
         toast(e.message, "error");
+    } finally {
+        if (boton.isConnected) boton.disabled = false;
     }
 }
 
@@ -1031,15 +1291,28 @@ function actualizarDesgloseAbonoAdmin(cuentaId) {
     const mixto = document.getElementById(`abonoMetodoAdmin-${cuentaId}`).value === "mixto";
     document.getElementById(`abonoDesglose-${cuentaId}`).classList.toggle("hidden", !mixto);
     document.getElementById(`abonoMontoAdmin-${cuentaId}`).readOnly = mixto;
+    mostrarErrorAbonoAdmin(cuentaId, "");
     if (mixto) actualizarTotalMixtoAdmin(cuentaId);
 }
 
 function actualizarTotalMixtoAdmin(cuentaId) {
-    const total = ["Efectivo", "Tarjeta", "Transferencia"].reduce((suma, medio) => {
-        const valor = Number(document.getElementById(`abono${medio}-${cuentaId}`).value || 0);
-        return suma + (Number.isFinite(valor) && valor > 0 ? valor : 0);
-    }, 0);
-    document.getElementById(`abonoMontoAdmin-${cuentaId}`).value = total.toFixed(2);
+    const valoresIngresados = ["Efectivo", "Tarjeta", "Transferencia"].map(medio => {
+        const valor = document.getElementById(`abono${medio}-${cuentaId}`).value.trim();
+        return valor === "" ? 0 : Number(valor);
+    });
+    const montoInput = document.getElementById(`abonoMontoAdmin-${cuentaId}`);
+    if (valoresIngresados.some(valor => !Number.isFinite(valor) || valor < 0)) {
+        montoInput.value = "";
+        mostrarErrorAbonoAdmin(cuentaId, "Los importes del desglose deben ser números iguales o mayores que cero.");
+        return;
+    }
+    const valores = valoresIngresados.map(valor => Math.round(valor * 100) / 100);
+    const total = Math.round(valores.reduce((suma, valor) => suma + valor, 0) * 100) / 100;
+    montoInput.value = total ? total.toFixed(2) : "";
+    mostrarErrorAbonoAdmin(cuentaId, "");
+    if (total > Number(montoInput.max)) {
+        mostrarErrorAbonoAdmin(cuentaId, `El total no puede superar el saldo pendiente de $${fmtMoney(Number(montoInput.max))}.`);
+    }
 }
 
 async function reversarAbonoAdmin(cuentaId, abonoId) {
@@ -1123,7 +1396,9 @@ async function importarCarteraAdmin(event) {
             ? ` ${data.vencimientos_asignados} fila(s) quedaron con vencimiento a 30 días.`
             : "";
         toast(`${data.message}.${aviso}`, "success");
+        cerrarModalCarteraAdmin("modalImportarCarteraOverlay");
         await renderCartera();
+        document.getElementById("carteraImportarBtn")?.focus();
     } catch (e) {
         resultado.textContent = e.message;
         resultado.style.color = "var(--danger)";
@@ -1639,7 +1914,7 @@ async function api(method, path, body = null) {
     const data = await r.json();
     if (r.status === 401) {
         toast("Sesión expirada, inicia sesión nuevamente", "error");
-        setTimeout(doLogout, 1500);
+        setTimeout(() => doLogout(true), 1500);
         throw new Error("No autorizado");
     }
     if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
@@ -1698,9 +1973,29 @@ function _actualizarDatalistCategorias(cats) {
 
 // Escape cierra modales
 document.addEventListener("keydown", e => {
-    if (e.key !== "Escape") return;
-    ["modalProductoOverlay","modalClienteOverlay","modalUsuarioOverlay","confirmOverlay","modalVentaOverlay"]
-        .forEach(id => document.getElementById(id)?.classList.add("hidden"));
+    const carteraDialogs = ["modalSaldoCarteraOverlay", "modalImportarCarteraOverlay"];
+    const abierta = carteraDialogs
+        .map(id => document.getElementById(id))
+        .find(modal => modal && !modal.classList.contains("hidden"));
+    if (e.key === "Escape") {
+        if (abierta) cerrarModalCarteraAdmin(abierta.id);
+        else ["modalProductoOverlay","modalClienteOverlay","modalUsuarioOverlay","confirmOverlay","modalVentaOverlay"]
+            .forEach(id => document.getElementById(id)?.classList.add("hidden"));
+        return;
+    }
+    if (e.key !== "Tab" || !abierta) return;
+    const controles = [...abierta.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .filter(control => control.getClientRects().length > 0);
+    if (!controles.length) return;
+    const primero = controles[0];
+    const ultimo = controles[controles.length - 1];
+    if (e.shiftKey && document.activeElement === primero) {
+        e.preventDefault();
+        ultimo.focus();
+    } else if (!e.shiftKey && document.activeElement === ultimo) {
+        e.preventDefault();
+        primero.focus();
+    }
 });
 
 // También necesitamos agregar el endpoint /ventas/historial en pos.py para el módulo de ventas

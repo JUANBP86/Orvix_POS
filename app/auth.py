@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import base64
 import json
+import secrets
 import time
 from functools import wraps
 from flask import request, jsonify, current_app
@@ -33,6 +34,7 @@ def generate_token(user_id: int, nombre: str, rol: str) -> str:
         "nombre": nombre,
         "rol":    rol,
         "exp":    int(time.time()) + expiry,
+        "jti":    secrets.token_urlsafe(32),
     }).encode())
     sig = _sign(f"{header}.{payload}", secret)
     return f"{header}.{payload}.{sig}"
@@ -66,9 +68,22 @@ def login_required(f):
         data = verify_token(auth[7:])
         if not data:
             return jsonify({"error": "Token inválido o expirado"}), 401
+        if not isinstance(data.get("jti"), str) or not data["jti"]:
+            return jsonify({"error": "Sesión antigua; inicia sesión nuevamente"}), 401
+        from .database import get_db
+
+        with get_db().cursor() as cur:
+            cur.execute(
+                "SELECT EXISTS(SELECT 1 FROM tokens_revocados WHERE jti = %s) AS revocado",
+                (data["jti"],),
+            )
+            if cur.fetchone()["revocado"]:
+                return jsonify({"error": "La sesión fue cerrada"}), 401
         request.user_id     = data["sub"]
         request.user_nombre = data["nombre"]
         request.user_rol    = data["rol"]
+        request.auth_jti    = data["jti"]
+        request.auth_exp    = data["exp"]
         return f(*args, **kwargs)
     return wrapper
 

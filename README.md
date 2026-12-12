@@ -86,13 +86,16 @@ Authorization: Bearer <token>
 | Método | Ruta                        | Descripción                  |
 |--------|-----------------------------|------------------------------|
 | POST   | /api/pos/login              | Login por PIN, devuelve token |
+| POST   | /api/pos/logout             | Revocar el token de la sesión actual |
 | GET    | /api/pos/productos/todos    | Lista productos activos      |
 | POST   | /api/pos/productos          | Crear producto               |
 | PUT    | /api/pos/productos/\<id\>   | Editar producto              |
 | DELETE | /api/pos/productos/\<id\>   | Desactivar producto          |
 | POST   | /api/pos/venta              | Registrar venta              |
-| GET    | /api/pos/venta/\<id\>       | Detalle de una venta         |
+| GET    | /api/pos/venta/\<id\>       | Detalle de una venta (solo cajero propietario o administrador) |
 | GET    | /api/pos/ventas/hoy         | Resumen del día              |
+| GET    | /api/pos/ventas/recibos     | Historial para reimprimir recibos (cajeros ven sus ventas) |
+| GET    | /api/pos/cierre-caja/resumen | Previsualizar el cierre del usuario autenticado |
 | POST   | /api/pos/cierre-caja        | Registrar cierre de caja     |
 | GET    | /api/pos/cajeros            | Listar cajeros               |
 | POST   | /api/pos/cajeros            | Crear cajero                 |
