@@ -321,8 +321,6 @@ async function renderReportes(desde, hasta) {
         const data = await api("GET", `/reportes?desde=${desde}&hasta=${hasta}`);
         const r = data.resumen;
         const tendenciaMax = Math.max(...data.tendencia.map(d => Number(d.total)), 1);
-        const utilidadLabel = data.utilidad == null ? "Pendiente" : `$${fmt(data.utilidad)}`;
-        const margenLabel = data.margen == null ? "Pendiente" : `${fmtMoney(data.margen)}%`;
 
         main.innerHTML = `
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
@@ -356,13 +354,10 @@ async function renderReportes(desde, hasta) {
           <div class="kpi-card"><div class="kpi-val">$${fmt(data.ticket_promedio)}</div><div class="kpi-lbl">Ticket promedio</div></div>
           <div class="kpi-card"><div class="kpi-val">${data.unidades}</div><div class="kpi-lbl">Unidades vendidas</div></div>
           <div class="kpi-card yellow"><div class="kpi-val">$${fmt(r.descuentos)}</div><div class="kpi-lbl">Descuentos</div></div>
-          <div class="kpi-card green"><div class="kpi-val">${utilidadLabel}</div><div class="kpi-lbl">Utilidad FIFO</div></div>
-          <div class="kpi-card"><div class="kpi-val">${margenLabel}</div><div class="kpi-lbl">Margen FIFO</div></div>
+          <div class="kpi-card green"><div class="kpi-val">$${fmt(data.utilidad)}</div><div class="kpi-lbl">Utilidad estimada</div></div>
+          <div class="kpi-card"><div class="kpi-val">${fmtMoney(data.margen)}%</div><div class="kpi-lbl">Margen estimado</div></div>
           <div class="kpi-card"><div class="kpi-val">$${fmt(r.credito)}</div><div class="kpi-lbl">Ventas a crédito</div></div>
         </div>
-        ${data.lineas_sin_costo ? `<p role="status" style="color:var(--warning);font-size:.78rem;">
-          ${data.lineas_sin_costo} línea(s) de venta no tienen costo FIFO registrado. La utilidad se muestra como pendiente y las ventas históricas no se recalculan.
-        </p>` : ""}
 
         <div style="display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,.8fr);gap:14px;">
           <div class="chart-wrap">
@@ -396,13 +391,13 @@ async function renderReportes(desde, hasta) {
             [esc(c.cajero), c.transacciones, c.unidades, `$${fmt(c.total)}`
           ]))}
           ${tablaReporte("Por categoría", ["Categoría","Ventas","Unidades","Total","Utilidad"], data.categorias.map(c =>
-            [esc(c.categoria), c.ventas, c.unidades, `$${fmt(c.total)}`, c.utilidad == null ? "Pendiente" : `$${fmt(c.utilidad)}`
+            [esc(c.categoria), c.ventas, c.unidades, `$${fmt(c.total)}`, `$${fmt(c.utilidad)}`
           ]))}
         </div>
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
           ${tablaReporte("🏆 Más vendidos", ["Producto","Referencia","Unidades","Total","Utilidad"], data.mas_vendidos.map(p =>
-            [esc(p.nombre), esc(p.referencia || "—"), p.unidades, `$${fmt(p.total)}`, p.utilidad == null ? "Pendiente" : `$${fmt(p.utilidad)}`
+            [esc(p.nombre), esc(p.referencia || "—"), p.unidades, `$${fmt(p.total)}`, `$${fmt(p.utilidad)}`
           ]))}
           ${tablaReporte("📉 Menos vendidos", ["Producto","Referencia","Unidades","Total"], data.menos_vendidos.map(p =>
             [esc(p.nombre), esc(p.referencia || "—"), p.unidades, `$${fmt(p.total)}`
@@ -514,7 +509,7 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
             <thead><tr>
               <th>Código</th><th>Nombre</th><th>Categoría</th>
               <th>P. Detal</th><th>P. Mayoreo</th><th>Mín. May.</th>
-              <th>Costo (CNY)</th><th>Stock</th><th>Estado</th><th>Acciones</th>
+              <th>Costo (COP)</th><th>Stock</th><th>Estado</th><th>Acciones</th>
             </tr></thead>
             <tbody>
               ${_productos.length ? _productos.map(p => `
@@ -526,8 +521,7 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
                 <td style="font-weight:700;color:var(--success);">$${fmt(p.precio_detal)}</td>
                 <td style="color:var(--warning);">$${fmt(p.precio_mayoreo)}</td>
                 <td style="color:var(--muted);">×${p.cantidad_minima_mayoreo}</td>
-                <td style="color:var(--muted);">¥${fmt(p.costo)}
-                    <div style="font-size:.65rem;">${p.tasa_cambio_cop ? `1 CNY = $${fmt(p.tasa_cambio_cop)} COP` : "Sin tasa"}</div></td>
+                <td style="color:var(--muted);">$${fmt(p.costo)}</td>
                 <td>
                   <span class="badge ${p.stock_actual === 0 ? 'badge-red' : p.stock_actual <= p.stock_minimo ? 'badge-yellow' : 'badge-green'}">
                     ${p.stock_actual} ${p.unidad}
@@ -591,7 +585,6 @@ function abrirModalProducto(id = null) {
         document.getElementById("prodPrecioMayoreo").value = prod.precio_mayoreo;
         document.getElementById("prodCantMinMay").value   = prod.cantidad_minima_mayoreo;
         document.getElementById("prodCosto").value        = prod.costo;
-        document.getElementById("prodTasaCambio").value   = prod.tasa_cambio_cop || "";
         document.getElementById("prodStock").value        = prod.stock_actual;
         document.getElementById("prodStock").readOnly     = true;
         document.getElementById("prodStockLabel").textContent = "Stock actual (solo movimientos)";
@@ -626,7 +619,6 @@ async function guardarProducto(e) {
         precio_mayoreo:          parseFloat(document.getElementById("prodPrecioMayoreo").value || document.getElementById("prodPrecioDetal").value),
         cantidad_minima_mayoreo: parseInt(document.getElementById("prodCantMinMay").value) || 6,
         costo:                   parseFloat(document.getElementById("prodCosto").value || 0),
-        tasa_cambio_cop:         parseFloat(document.getElementById("prodTasaCambio").value || 0),
         stock_minimo:            parseInt(document.getElementById("prodStockMin").value) || 2,
         descripcion:             document.getElementById("prodDescripcion").value.trim() || null,
     };
@@ -685,10 +677,6 @@ function ajustarCamposMovimientoInventario() {
     const tipo = document.getElementById("movInventarioTipo").value;
     document.getElementById("movOrigenGrupo").classList.toggle("hidden", tipo === "entrada" || tipo === "ajuste");
     document.getElementById("movDestinoGrupo").classList.toggle("hidden", tipo === "salida");
-    const costos = tipo === "entrada" || tipo === "ajuste";
-    document.getElementById("movCostoGrupo").classList.toggle("hidden", !costos);
-    document.getElementById("movCostoCny").required = tipo === "entrada";
-    document.getElementById("movTasaCambio").required = tipo === "entrada";
     document.getElementById("movInventarioCantidad").min = tipo === "ajuste" ? "0" : "1";
 }
 
@@ -705,10 +693,6 @@ async function registrarMovimientoInventarioAdmin() {
     const body = { tipo, producto_id, cantidad };
     if (tipo !== "entrada") body.bodega_origen_id = Number(origen);
     if (tipo !== "salida") body.bodega_destino_id = Number(destino);
-    const costoCny = document.getElementById("movCostoCny").value;
-    const tasaCambio = document.getElementById("movTasaCambio").value;
-    if (costoCny !== "") body.costo_cny = Number(costoCny);
-    if (tasaCambio !== "") body.tasa_cambio_cop = Number(tasaCambio);
     try {
         await api("POST", "/inventario/movimientos", body);
         toast("Movimiento registrado", "success");
@@ -816,8 +800,8 @@ async function confirmarImportacionProductos() {
 }
 
 function descargarPlantillaProductos() {
-    const cabeceras = "codigo_barras,nombre,referencia,categoria,descripcion,precio_detal,precio_mayoreo,cantidad_minima_mayoreo,costo,tasa_cambio_cop,stock_inicial,stock_minimo,unidad\n";
-    const ejemplo = "7700009000010,Camiseta ejemplo,CAM-EJE-001,Camisetas,Producto de prueba,25000,18000,6,25.50,580,20,2,und\n";
+    const cabeceras = "codigo_barras,nombre,referencia,categoria,descripcion,precio_detal,precio_mayoreo,cantidad_minima_mayoreo,costo,stock_inicial,stock_minimo,unidad\n";
+    const ejemplo = "7700009000010,Camiseta ejemplo,CAM-EJE-001,Camisetas,Producto de prueba,25000,18000,6,12000,20,2,und\n";
     const blob = new Blob([cabeceras + ejemplo], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const enlace = document.createElement("a");

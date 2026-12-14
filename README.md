@@ -123,12 +123,6 @@ Authorization: Bearer <token>
 | PUT    | /api/pos/cajeros/\<id\>     | Editar cajero                |
 | DELETE | /api/pos/cajeros/\<id\>     | Desactivar cajero            |
 
-## Costos de inventario y utilidad
-
-Los precios de venta se registran en COP; el costo de compra se registra en CNY junto con la tasa COP por CNY usada para cada entrada de inventario. El stock inicial requiere costo y tasa. Las entradas y los ajustes positivos crean lotes; las ventas POS y las conversiones de presupuestos consumen esos lotes por FIFO, guardando el costo COP en cada línea de venta. Los traslados conservan el costo del lote.
-
-Las ventas históricas no se recalculan. Si un producto existente tiene stock sin lotes valorizados, edítalo y registra su costo en CNY y la tasa para valorar el stock disponible; las ventas con costo pendiente se señalan en los reportes. La plantilla CSV de productos incluye `costo`, `tasa_cambio_cop` y `stock_inicial`; `costo` corresponde a CNY. El stock existente se modifica desde **Bodegas e inventario**, no editando directamente el producto.
-
 ## Clientes
 
 La sección **Clientes** del backoffice permite buscar por número asignado, nombre o teléfono, crear y editar los datos del cliente, consultar cuántas cuentas tiene pendientes y abrir su estado de cuenta. El número se asigna automáticamente con el ID secuencial de PostgreSQL y no se modifica al editar. Los clientes no se eliminan desde este módulo para conservar el historial asociado a ventas y cartera. La gestión requiere una sesión de administrador.

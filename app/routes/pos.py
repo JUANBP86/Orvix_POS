@@ -49,16 +49,6 @@ from openpyxl.utils.exceptions import InvalidFileException
 from zipfile import BadZipFile
 from ..database import get_db
 from ..auth import login_required, admin_required, generate_token, hash_pin
-from ..costing import (
-    CostingError,
-    aplicar_consumo_fifo,
-    costear_stock_sin_lote,
-    planear_consumo_fifo,
-    registrar_lote,
-    restaurar_lotes_venta,
-    trasladar_lotes_fifo,
-    validar_costo_tasa,
-)
 
 pos_bp = Blueprint("pos", __name__)
 MAX_COMPROBANTE_SIZE = 8 * 1024 * 1024
@@ -233,7 +223,7 @@ def listar_productos():
             f"""SELECT p.id, p.codigo_barras, p.referencia, p.nombre,
                        COALESCE(c.nombre,'') AS categoria,
                        p.precio_detal, p.precio_mayoreo,
-                       p.cantidad_minima_mayoreo, p.costo, p.tasa_cambio_cop,
+                       p.cantidad_minima_mayoreo, p.costo,
                        p.stock_actual, p.stock_minimo, p.unidad, p.activo
                 FROM   productos p
                 LEFT JOIN categorias c ON c.id = p.categoria_id
@@ -276,8 +266,7 @@ def _normalizar_fila_producto(fila, numero_fila):
         "precio_detal": ("precio_detal", "precio", "precio detallado"),
         "precio_mayoreo": ("precio_mayoreo", "mayoreo"),
         "cantidad_minima_mayoreo": ("cantidad_minima_mayoreo", "minimo mayoreo", "mínimo mayoreo"),
-        "costo": ("costo_cny", "costo"),
-        "tasa_cambio_cop": ("tasa_cambio_cop", "tasa_cny_cop", "tasa cambio"),
+        "costo": ("costo",),
         "stock_inicial": ("stock_inicial", "stock"),
         "stock_minimo": ("stock_minimo", "stock mínimo"),
         "unidad": ("unidad",),
@@ -297,24 +286,18 @@ def _normalizar_fila_producto(fila, numero_fila):
     try:
         precio_detal = round(float(normalizada.get("precio_detal", 0)), 2)
         precio_mayoreo = round(float(normalizada.get("precio_mayoreo", precio_detal)), 2)
-        costo = round(float(normalizada.get("costo", 0)), 4)
-        tasa_cambio = round(float(normalizada.get("tasa_cambio_cop", 0)), 4)
+        costo = round(float(normalizada.get("costo", 0)), 2)
         stock_inicial = int(normalizada.get("stock_inicial", 0))
         stock_minimo = int(normalizada.get("stock_minimo", 2))
         cantidad_minima = int(normalizada.get("cantidad_minima_mayoreo", 6))
     except (TypeError, ValueError):
         raise ValueError(f"Fila {numero_fila}: precios, stock o cantidades deben ser numéricos")
-    if not all(math.isfinite(valor) for valor in (precio_detal, precio_mayoreo, costo, tasa_cambio)):
-        raise ValueError(f"Fila {numero_fila}: precios, costo y tasa deben ser finitos")
-    if precio_detal < 0 or precio_mayoreo < 0 or costo < 0 or tasa_cambio < 0:
+    if not all(math.isfinite(valor) for valor in (precio_detal, precio_mayoreo, costo)):
+        raise ValueError(f"Fila {numero_fila}: precios y costo deben ser finitos")
+    if precio_detal < 0 or precio_mayoreo < 0 or costo < 0:
         raise ValueError(f"Fila {numero_fila}: precios y costo no pueden ser negativos")
     if stock_inicial < 0 or stock_minimo < 0 or cantidad_minima < 1:
         raise ValueError(f"Fila {numero_fila}: stock y cantidad mínima deben ser válidos")
-    if costo > 0 or tasa_cambio > 0 or stock_inicial > 0:
-        try:
-            validar_costo_tasa(costo, tasa_cambio)
-        except CostingError as error:
-            raise ValueError(f"Fila {numero_fila}: {error}")
     return {
         "codigo_barras": codigo,
         "nombre": nombre,
@@ -325,7 +308,6 @@ def _normalizar_fila_producto(fila, numero_fila):
         "precio_mayoreo": precio_mayoreo,
         "cantidad_minima_mayoreo": cantidad_minima,
         "costo": costo,
-        "tasa_cambio_cop": tasa_cambio,
         "stock_inicial": stock_inicial,
         "stock_minimo": stock_minimo,
         "unidad": str(normalizada.get("unidad") or "und").strip(),
@@ -412,15 +394,15 @@ def importar_productos():
                     cur.execute(
                         """INSERT INTO productos
                            (codigo_barras, referencia, nombre, descripcion, categoria_id,
-                            precio_detal, precio_mayoreo, cantidad_minima_mayoreo, costo, tasa_cambio_cop,
+                            precio_detal, precio_mayoreo, cantidad_minima_mayoreo, costo,
                             stock_actual, stock_minimo, unidad)
-                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                            RETURNING id""",
                         (
                             producto["codigo_barras"], producto["referencia"], producto["nombre"],
                             producto["descripcion"], categoria_id, producto["precio_detal"],
                             producto["precio_mayoreo"], producto["cantidad_minima_mayoreo"],
-                            producto["costo"], producto["tasa_cambio_cop"], producto["stock_inicial"],
+                            producto["costo"], producto["stock_inicial"],
                             producto["stock_minimo"], producto["unidad"],
                         ),
                     )
@@ -432,12 +414,6 @@ def importar_productos():
                            DO UPDATE SET stock = EXCLUDED.stock, actualizado_en = NOW()""",
                         (producto_id, bodega["id"], producto["stock_inicial"]),
                     )
-                    if producto["stock_inicial"] > 0:
-                        registrar_lote(
-                            cur, producto_id, bodega["id"], producto["stock_inicial"],
-                            producto["costo"], producto["tasa_cambio_cop"], request.user_id,
-                            referencia="Stock inicial importado",
-                        )
                     insertados += 1
                 except ValueError as error:
                     errores.append({"fila": indice, "error": str(error)})
@@ -546,8 +522,6 @@ def registrar_movimiento_inventario():
             if not producto:
                 return jsonify({"error": "Producto no encontrado"}), 404
 
-            costo_cny = d.get("costo_cny")
-            tasa_cambio = d.get("tasa_cambio_cop")
             cantidad_movimiento = cantidad
 
             if tipo == "traslado":
@@ -560,9 +534,6 @@ def registrar_movimiento_inventario():
                 origen = cur.fetchone()
                 if not origen or origen["stock"] < cantidad:
                     raise ValueError("Stock insuficiente en la bodega origen")
-                trasladar_lotes_fifo(
-                    cur, producto_id, origen_id, destino_id, cantidad, request.user_id,
-                )
                 cur.execute(
                     "UPDATE inventario_bodegas SET stock=stock-%s, actualizado_en=NOW() WHERE producto_id=%s AND bodega_id=%s",
                     (cantidad, producto_id, origen_id),
@@ -577,14 +548,6 @@ def registrar_movimiento_inventario():
             elif tipo == "entrada":
                 if not destino_id:
                     raise ValueError("Selecciona la bodega destino")
-                try:
-                    costo_cny, tasa_cambio = validar_costo_tasa(costo_cny, tasa_cambio)
-                except CostingError as error:
-                    raise ValueError(str(error))
-                registrar_lote(
-                    cur, producto_id, destino_id, cantidad, costo_cny, tasa_cambio,
-                    request.user_id, referencia=str(d.get("referencia") or "").strip() or "Entrada de inventario",
-                )
                 cur.execute(
                     """INSERT INTO inventario_bodegas(producto_id,bodega_id,stock)
                        VALUES (%s,%s,%s)
@@ -603,8 +566,6 @@ def registrar_movimiento_inventario():
                 origen = cur.fetchone()
                 if not origen or origen["stock"] < cantidad:
                     raise ValueError("Stock insuficiente en la bodega")
-                plan = planear_consumo_fifo(cur, producto_id, origen_id, cantidad)
-                aplicar_consumo_fifo(cur, plan)
                 cur.execute(
                     "UPDATE inventario_bodegas SET stock=stock-%s, actualizado_en=NOW() WHERE producto_id=%s AND bodega_id=%s",
                     (cantidad, producto_id, origen_id),
@@ -624,18 +585,6 @@ def registrar_movimiento_inventario():
                 if diferencia == 0:
                     raise ValueError("El stock ya tiene esa cantidad")
                 cantidad_movimiento = abs(diferencia)
-                if diferencia > 0:
-                    try:
-                        costo_cny, tasa_cambio = validar_costo_tasa(costo_cny, tasa_cambio)
-                    except CostingError as error:
-                        raise ValueError(str(error))
-                    registrar_lote(
-                        cur, producto_id, destino_id, diferencia, costo_cny, tasa_cambio,
-                        request.user_id, referencia="Ajuste positivo de inventario",
-                    )
-                elif diferencia < 0:
-                    plan = planear_consumo_fifo(cur, producto_id, destino_id, -diferencia)
-                    aplicar_consumo_fifo(cur, plan)
                 cur.execute(
                     """INSERT INTO inventario_bodegas(producto_id,bodega_id,stock)
                        VALUES (%s,%s,%s)
@@ -675,17 +624,10 @@ def crear_producto():
 
     try:
         stock_inicial = int(d.get("stock_actual", 0))
-        costo_cny = float(d.get("costo", 0))
-        tasa_cambio = float(d.get("tasa_cambio_cop", 0))
-        if (
-            stock_inicial < 0 or costo_cny < 0 or tasa_cambio < 0
-            or not math.isfinite(costo_cny) or not math.isfinite(tasa_cambio)
-        ):
-            raise ValueError("Costo, tasa o stock inválidos")
-        if costo_cny > 0 or tasa_cambio > 0 or stock_inicial > 0:
-            costo_cny, tasa_cambio = validar_costo_tasa(costo_cny, tasa_cambio)
-    except (TypeError, ValueError, CostingError) as error:
-        return jsonify({"error": str(error)}), 400
+    except (TypeError, ValueError):
+        return jsonify({"error": "Stock inicial inválido"}), 400
+    if stock_inicial < 0:
+        return jsonify({"error": "El stock inicial no puede ser negativo"}), 400
 
     db = get_db()
     try:
@@ -699,14 +641,14 @@ def crear_producto():
                 """INSERT INTO productos
                        (codigo_barras, referencia, nombre, descripcion, categoria_id,
                         precio_detal, precio_mayoreo, cantidad_minima_mayoreo,
-                        costo, tasa_cambio_cop, stock_actual, stock_minimo, unidad)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        costo, stock_actual, stock_minimo, unidad)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                    RETURNING id""",
                 (
                     d["codigo_barras"], d.get("referencia"), d["nombre"], d.get("descripcion"),
                     categoria_id, float(d["precio_detal"]),
                     float(d.get("precio_mayoreo", d["precio_detal"])),
-                    int(d.get("cantidad_minima_mayoreo", 6)), costo_cny, tasa_cambio,
+                    int(d.get("cantidad_minima_mayoreo", 6)), float(d.get("costo", 0)),
                     stock_inicial, int(d.get("stock_minimo", 2)), d.get("unidad", "und"),
                 ),
             )
@@ -716,13 +658,8 @@ def crear_producto():
                    VALUES (%s,%s,%s)""",
                 (nuevo_id, bodega["id"], stock_inicial),
             )
-            if stock_inicial:
-                registrar_lote(
-                    cur, nuevo_id, bodega["id"], stock_inicial, costo_cny, tasa_cambio,
-                    request.user_id, referencia="Stock inicial",
-                )
         db.commit()
-    except (ValueError, CostingError) as error:
+    except ValueError as error:
         db.rollback()
         return jsonify({"error": str(error)}), 400
     return jsonify({"id": nuevo_id, "message": "Producto creado"}), 201
@@ -735,21 +672,6 @@ def editar_producto(prod_id: int):
     d  = request.get_json(silent=True) or {}
     if "stock_actual" in d:
         return jsonify({"error": "El stock debe modificarse mediante movimientos de inventario"}), 400
-    try:
-        costo_cny = float(d["costo"]) if "costo" in d else None
-        tasa_cambio = float(d["tasa_cambio_cop"]) if "tasa_cambio_cop" in d else None
-        if costo_cny is not None or tasa_cambio is not None:
-            costo_cny = float(costo_cny or 0)
-            tasa_cambio = float(tasa_cambio or 0)
-            if (
-                costo_cny < 0 or tasa_cambio < 0
-                or not math.isfinite(costo_cny) or not math.isfinite(tasa_cambio)
-            ):
-                raise ValueError("Costo o tasa inválidos")
-            if costo_cny > 0 or tasa_cambio > 0:
-                costo_cny, tasa_cambio = validar_costo_tasa(costo_cny, tasa_cambio)
-    except (TypeError, ValueError, CostingError) as error:
-        return jsonify({"error": str(error)}), 400
     db = get_db()
     try:
         with db.cursor() as cur:
@@ -766,8 +688,7 @@ def editar_producto(prod_id: int):
                 "precio_detal": d.get("precio_detal"),
                 "precio_mayoreo": d.get("precio_mayoreo"),
                 "cantidad_minima_mayoreo": d.get("cantidad_minima_mayoreo"),
-                "costo": costo_cny,
-                "tasa_cambio_cop": tasa_cambio,
+                "costo": d.get("costo"),
                 "stock_minimo": d.get("stock_minimo"),
                 "unidad": d.get("unidad"),
                 "activo": d.get("activo"),
@@ -780,16 +701,8 @@ def editar_producto(prod_id: int):
                 f"UPDATE productos SET {set_clause}, actualizado_en = NOW() WHERE id = %s",
                 vals,
             )
-            if costo_cny is not None or tasa_cambio is not None:
-                cur.execute("SELECT id FROM bodegas WHERE principal=TRUE")
-                bodega = cur.fetchone()
-                if not bodega:
-                    raise ValueError("No existe la bodega Principal")
-                costear_stock_sin_lote(
-                    cur, prod_id, costo_cny or 0, tasa_cambio or 0, request.user_id,
-                )
         db.commit()
-    except (ValueError, CostingError) as error:
+    except ValueError as error:
         db.rollback()
         return jsonify({"error": str(error)}), 400
     return jsonify({"message": "Producto actualizado"})
@@ -1057,47 +970,37 @@ def crear_venta():
                 )
 
         # Líneas de detalle + descuento de stock
-        try:
-            for linea in lineas:
-                plan = planear_consumo_fifo(
-                    cur, linea["producto_id"], linea["bodega_id"], linea["cantidad"],
-                )
-                cur.execute(
-                    """INSERT INTO detalle_ventas
-                           (venta_id, producto_id, nombre_snapshot, codigo_snapshot,
-                            cantidad, precio_unitario, subtotal)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s)
-                       RETURNING id""",
-                    (
-                        venta_id, linea["producto_id"], linea["nombre_snapshot"],
-                        linea["codigo_snapshot"], linea["cantidad"],
-                        linea["precio_unitario"], linea["subtotal"],
-                    ),
-                )
-                detalle_id = cur.fetchone()["id"]
-                aplicar_consumo_fifo(cur, plan, detalle_id)
-                cur.execute(
-                    "UPDATE productos SET stock_actual = stock_actual - %s WHERE id = %s",
-                    (linea["cantidad"], linea["producto_id"]),
-                )
-                cur.execute(
-                    """UPDATE inventario_bodegas
-                       SET stock = stock - %s, actualizado_en = NOW()
-                       WHERE bodega_id = %s AND producto_id = %s""",
-                    (linea["cantidad"], linea["bodega_id"], linea["producto_id"]),
-                )
-                cur.execute(
-                    """INSERT INTO movimientos_inventario
-                       (tipo, bodega_origen_id, bodega_destino_id, usuario_id, producto_id, cantidad, referencia)
-                       VALUES ('venta', %s, NULL, %s, %s, %s, %s)""",
-                    (
-                        linea["bodega_id"], request.user_id, linea["producto_id"],
-                        linea["cantidad"], f"Venta #{venta_id}",
-                    ),
-                )
-        except CostingError as error:
-            db.rollback()
-            return jsonify({"error": str(error)}), 409
+        for linea in lineas:
+            cur.execute(
+                """INSERT INTO detalle_ventas
+                       (venta_id, producto_id, nombre_snapshot, codigo_snapshot,
+                        cantidad, precio_unitario, subtotal)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                (
+                    venta_id, linea["producto_id"], linea["nombre_snapshot"],
+                    linea["codigo_snapshot"], linea["cantidad"],
+                    linea["precio_unitario"], linea["subtotal"],
+                ),
+            )
+            cur.execute(
+                "UPDATE productos SET stock_actual = stock_actual - %s WHERE id = %s",
+                (linea["cantidad"], linea["producto_id"]),
+            )
+            cur.execute(
+                """UPDATE inventario_bodegas
+                   SET stock = stock - %s, actualizado_en = NOW()
+                   WHERE bodega_id = %s AND producto_id = %s""",
+                (linea["cantidad"], linea["bodega_id"], linea["producto_id"]),
+            )
+            cur.execute(
+                """INSERT INTO movimientos_inventario
+                   (tipo, bodega_origen_id, bodega_destino_id, usuario_id, producto_id, cantidad, referencia)
+                   VALUES ('venta', %s, NULL, %s, %s, %s, %s)""",
+                (
+                    linea["bodega_id"], request.user_id, linea["producto_id"],
+                    linea["cantidad"], f"Venta #{venta_id}",
+                ),
+            )
 
     db.commit()
     return jsonify({
@@ -2062,15 +1965,11 @@ def anular_venta(venta_id: int):
 
         # Revertir stock
         cur.execute(
-            """SELECT id, producto_id, cantidad
+            """SELECT producto_id, cantidad
                FROM detalle_ventas WHERE venta_id = %s""",
             (venta_id,),
         )
         for linea in cur.fetchall():
-            restaurar_lotes_venta(
-                cur, linea["id"], bodega_principal["id"], request.user_id,
-                f"Reverso de venta #{venta_id}",
-            )
             cur.execute(
                 "UPDATE productos SET stock_actual = stock_actual + %s WHERE id = %s",
                 (linea["cantidad"], linea["producto_id"]),
@@ -2359,17 +2258,11 @@ def _obtener_reporte(desde, hasta):
 
         cur.execute(
             """SELECT COALESCE(SUM(dv.cantidad), 0) AS unidades,
-                      CASE WHEN COUNT(*) FILTER (WHERE dv.costo_total_cop IS NULL) = 0
-                           THEN COALESCE(SUM(
-                               dv.subtotal
-                               - CASE WHEN v.subtotal > 0
-                                      THEN v.descuento * dv.subtotal / v.subtotal ELSE 0 END
-                               - dv.costo_total_cop
-                           ), 0)
-                           ELSE NULL END AS utilidad,
-                      COUNT(*) FILTER (WHERE dv.costo_total_cop IS NULL) AS lineas_sin_costo
+                      COALESCE(SUM(dv.subtotal -
+                                   dv.cantidad * COALESCE(p.costo, 0)), 0) AS utilidad
                FROM detalle_ventas dv
                JOIN ventas v ON v.id = dv.venta_id
+               JOIN productos p ON p.id = dv.producto_id
                WHERE v.fecha::date BETWEEN %s::date AND %s::date
                  AND v.anulada = FALSE""",
             (desde, hasta),
@@ -2438,14 +2331,7 @@ def _obtener_reporte(desde, hasta):
                       COUNT(DISTINCT dv.venta_id) AS ventas,
                       COALESCE(SUM(dv.cantidad), 0) AS unidades,
                       COALESCE(SUM(dv.subtotal), 0) AS total,
-                      CASE WHEN COUNT(*) FILTER (WHERE dv.costo_total_cop IS NULL) = 0
-                           THEN COALESCE(SUM(
-                               dv.subtotal
-                               - CASE WHEN v.subtotal > 0
-                                      THEN v.descuento * dv.subtotal / v.subtotal ELSE 0 END
-                               - dv.costo_total_cop
-                           ), 0)
-                           ELSE NULL END AS utilidad
+                      COALESCE(SUM(dv.subtotal - dv.cantidad * COALESCE(p.costo, 0)), 0) AS utilidad
                FROM detalle_ventas dv
                JOIN ventas v ON v.id = dv.venta_id
                JOIN productos p ON p.id = dv.producto_id
@@ -2463,14 +2349,7 @@ def _obtener_reporte(desde, hasta):
                       COALESCE(p.referencia, '') AS referencia,
                       COALESCE(SUM(dv.cantidad), 0) AS unidades,
                       COALESCE(SUM(dv.subtotal), 0) AS total,
-                      CASE WHEN COUNT(*) FILTER (WHERE dv.costo_total_cop IS NULL) = 0
-                           THEN COALESCE(SUM(
-                               dv.subtotal
-                               - CASE WHEN v.subtotal > 0
-                                      THEN v.descuento * dv.subtotal / v.subtotal ELSE 0 END
-                               - dv.costo_total_cop
-                           ), 0)
-                           ELSE NULL END AS utilidad
+                      COALESCE(SUM(dv.subtotal - dv.cantidad * COALESCE(p.costo, 0)), 0) AS utilidad
                FROM detalle_ventas dv
                JOIN ventas v ON v.id = dv.venta_id
                JOIN productos p ON p.id = dv.producto_id
@@ -2502,10 +2381,7 @@ def _obtener_reporte(desde, hasta):
 
     utilidad = rentabilidad["utilidad"]
     ventas_netas = resumen["ventas_netas"]
-    margen = (
-        round(float(utilidad) / float(ventas_netas) * 100, 2)
-        if utilidad is not None and float(ventas_netas) else None
-    )
+    margen = (float(utilidad) / float(ventas_netas) * 100) if float(ventas_netas) else 0
 
     return {
         "desde": desde,
@@ -2513,8 +2389,7 @@ def _obtener_reporte(desde, hasta):
         "resumen": dict(resumen),
         "unidades": rentabilidad["unidades"],
         "utilidad": utilidad,
-        "margen": margen,
-        "lineas_sin_costo": rentabilidad["lineas_sin_costo"],
+        "margen": round(margen, 2),
         "ticket_promedio": round(float(ventas_netas) / int(resumen["transacciones"]), 2)
                            if resumen["transacciones"] else 0,
         "tendencia": [dict(r) for r in tendencia],
@@ -2558,15 +2433,8 @@ def reportes_excel():
     hoja.append(["Transacciones", reporte["resumen"]["transacciones"]])
     hoja.append(["Unidades", reporte["unidades"]])
     hoja.append(["Ticket promedio", reporte["ticket_promedio"]])
-    hoja.append([
-        "Utilidad estimada",
-        float(reporte["utilidad"]) if reporte["utilidad"] is not None else "Pendiente de costeo",
-    ])
-    hoja.append([
-        "Margen estimado (%)",
-        reporte["margen"] if reporte["margen"] is not None else "Pendiente de costeo",
-    ])
-    hoja.append(["Líneas sin costo registrado", reporte["lineas_sin_costo"]])
+    hoja.append(["Utilidad estimada", float(reporte["utilidad"])])
+    hoja.append(["Margen estimado (%)", reporte["margen"]])
     for cell in hoja[1]:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="4F46E5")
@@ -2575,15 +2443,9 @@ def reportes_excel():
         ("Cajeros", ["Cajero", "Transacciones", "Unidades", "Total"], reporte["cajeros"],
          lambda r: [r["cajero"], r["transacciones"], r["unidades"], float(r["total"])]),
         ("Categorias", ["Categoría", "Ventas", "Unidades", "Total", "Utilidad"], reporte["categorias"],
-         lambda r: [
-             r["categoria"], r["ventas"], r["unidades"], float(r["total"]),
-             float(r["utilidad"]) if r["utilidad"] is not None else "Pendiente de costeo",
-         ]),
+         lambda r: [r["categoria"], r["ventas"], r["unidades"], float(r["total"]), float(r["utilidad"])]),
         ("Mas vendidos", ["Producto", "Referencia", "Unidades", "Total", "Utilidad"], reporte["mas_vendidos"],
-         lambda r: [
-             r["nombre"], r["referencia"], r["unidades"], float(r["total"]),
-             float(r["utilidad"]) if r["utilidad"] is not None else "Pendiente de costeo",
-         ]),
+         lambda r: [r["nombre"], r["referencia"], r["unidades"], float(r["total"]), float(r["utilidad"])]),
         ("Menos vendidos", ["Producto", "Referencia", "Unidades", "Total"], reporte["menos_vendidos"],
          lambda r: [r["nombre"], r["referencia"], r["unidades"], float(r["total"])]),
         ("Tendencia", ["Fecha", "Transacciones", "Unidades", "Total"], reporte["tendencia"],

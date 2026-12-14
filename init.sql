@@ -62,8 +62,6 @@ CREATE TABLE IF NOT EXISTS productos (
 CREATE INDEX IF NOT EXISTS idx_productos_codigo    ON productos (codigo_barras);
 CREATE INDEX IF NOT EXISTS idx_productos_nombre    ON productos USING gin(to_tsvector('spanish', nombre));
 CREATE INDEX IF NOT EXISTS idx_productos_categoria ON productos (categoria_id);
-ALTER TABLE productos ADD COLUMN IF NOT EXISTS tasa_cambio_cop NUMERIC(12,4) NOT NULL DEFAULT 0;
-ALTER TABLE productos ALTER COLUMN costo TYPE NUMERIC(12,4);
 
 CREATE TABLE IF NOT EXISTS bodegas (
     id          SERIAL PRIMARY KEY,
@@ -99,25 +97,6 @@ FROM productos p
 CROSS JOIN bodegas b
 WHERE b.principal=TRUE AND p.stock_actual>0
 ON CONFLICT (producto_id, bodega_id) DO NOTHING;
-
-CREATE TABLE IF NOT EXISTS lotes_inventario (
-    id                      SERIAL PRIMARY KEY,
-    producto_id             INTEGER NOT NULL REFERENCES productos(id),
-    bodega_id               INTEGER NOT NULL REFERENCES bodegas(id),
-    cantidad_inicial        INTEGER NOT NULL CHECK (cantidad_inicial > 0),
-    cantidad_disponible     INTEGER NOT NULL CHECK (cantidad_disponible >= 0),
-    costo_unitario_cny      NUMERIC(12,4) NOT NULL CHECK (costo_unitario_cny > 0),
-    tasa_cambio_cop         NUMERIC(12,4) NOT NULL CHECK (tasa_cambio_cop > 0),
-    costo_unitario_cop      NUMERIC(14,4) NOT NULL CHECK (costo_unitario_cop > 0),
-    referencia              TEXT,
-    creado_por              INTEGER NOT NULL REFERENCES usuarios_cajas(id),
-    creado_en               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CHECK (cantidad_disponible <= cantidad_inicial)
-);
-
-CREATE INDEX IF NOT EXISTS idx_lotes_fifo
-    ON lotes_inventario(producto_id, bodega_id, creado_en, id)
-    WHERE cantidad_disponible > 0;
 
 CREATE TABLE IF NOT EXISTS movimientos_inventario (
     id                SERIAL PRIMARY KEY,
@@ -233,21 +212,6 @@ CREATE TABLE IF NOT EXISTS detalle_ventas (
 
 CREATE INDEX IF NOT EXISTS idx_detalle_venta    ON detalle_ventas (venta_id);
 CREATE INDEX IF NOT EXISTS idx_detalle_producto ON detalle_ventas (producto_id);
-ALTER TABLE detalle_ventas ADD COLUMN IF NOT EXISTS costo_total_cop NUMERIC(14,2);
-
-CREATE TABLE IF NOT EXISTS detalle_venta_lotes (
-    id                  SERIAL PRIMARY KEY,
-    detalle_venta_id    INTEGER NOT NULL REFERENCES detalle_ventas(id) ON DELETE CASCADE,
-    lote_id             INTEGER NOT NULL REFERENCES lotes_inventario(id),
-    cantidad            INTEGER NOT NULL CHECK (cantidad > 0),
-    costo_unitario_cny  NUMERIC(12,4) NOT NULL CHECK (costo_unitario_cny > 0),
-    tasa_cambio_cop     NUMERIC(12,4) NOT NULL CHECK (tasa_cambio_cop > 0),
-    costo_unitario_cop  NUMERIC(14,4) NOT NULL CHECK (costo_unitario_cop > 0)
-);
-
-CREATE INDEX IF NOT EXISTS idx_detalle_venta_lotes_detalle
-    ON detalle_venta_lotes(detalle_venta_id);
-
 
 -- ── cierres_caja ────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS cierres_caja (

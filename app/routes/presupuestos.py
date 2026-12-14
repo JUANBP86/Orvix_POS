@@ -6,7 +6,6 @@ from flask import Blueprint, jsonify, request
 
 from ..auth import admin_required, login_required
 from ..database import get_db
-from ..costing import CostingError, aplicar_consumo_fifo, planear_consumo_fifo
 
 
 presupuestos_bp = Blueprint("presupuestos", __name__)
@@ -405,7 +404,7 @@ def convertir_presupuesto(presupuesto_id):
             cur.execute("SELECT id FROM bodegas WHERE principal=TRUE")
             bodega_principal = cur.fetchone()
             if not bodega_principal:
-                raise CostingError("No existe la bodega Principal")
+                raise ValueError("No existe la bodega Principal")
             for linea in lineas:
                 cur.execute(
                     "SELECT id, nombre, stock_actual FROM productos WHERE id = %s FOR UPDATE",
@@ -448,22 +447,17 @@ def convertir_presupuesto(presupuesto_id):
             )
             venta_id = cur.fetchone()["id"]
             for linea in lineas:
-                plan = planear_consumo_fifo(
-                    cur, linea["producto_id"], bodega_principal["id"], linea["cantidad"],
-                )
                 cur.execute(
                     """INSERT INTO detalle_ventas
                        (venta_id, producto_id, nombre_snapshot, codigo_snapshot,
                         cantidad, precio_unitario, descuento_linea, subtotal)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
                     (
                         venta_id, linea["producto_id"], linea["nombre_snapshot"],
                         linea["codigo_snapshot"], linea["cantidad"], linea["precio_unitario"],
                         linea["descuento_linea"], linea["subtotal"],
                     ),
                 )
-                detalle_id = cur.fetchone()["id"]
-                aplicar_consumo_fifo(cur, plan, detalle_id)
                 cur.execute(
                     "UPDATE productos SET stock_actual = stock_actual - %s, actualizado_en = NOW() WHERE id = %s",
                     (linea["cantidad"], linea["producto_id"]),
@@ -489,9 +483,6 @@ def convertir_presupuesto(presupuesto_id):
                 (venta_id, presupuesto_id),
             )
         db.commit()
-    except CostingError as error:
-        db.rollback()
-        return jsonify({"error": str(error)}), 409
     except Exception:
         db.rollback()
         return jsonify({"error": "No se pudo convertir el presupuesto"}), 500
