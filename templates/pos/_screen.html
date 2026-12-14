@@ -7,7 +7,7 @@
   <!-- ── Topbar ── -->
   <header class="topbar">
     <a class="topbar-logo" href="/" aria-label="Velo POS, inicio">
-      <span class="logo-icon" aria-hidden="true">👗</span>
+      <img class="logo-icon" src="{{ url_for('static', filename='images/velo-isotipo.png') }}" width="36" height="36" alt="" aria-hidden="true">
       <span>Velo POS</span>
     </a>
 
@@ -157,9 +157,6 @@
       <div class="metodo-btns" style="margin-top:10px;">
         <button class="metodo-btn active" onclick="setMetodo('efectivo',this)">
           <div style="font-size:1rem;margin-bottom:2px;">💵</div>Efectivo
-        </button>
-        <button class="metodo-btn" onclick="setMetodo('tarjeta',this)">
-          <div style="font-size:1rem;margin-bottom:2px;">💳</div>Tarjeta
         </button>
         <button class="metodo-btn" onclick="setMetodo('transferencia',this)">
           <div style="font-size:1rem;margin-bottom:2px;">📱</div>Transfer.

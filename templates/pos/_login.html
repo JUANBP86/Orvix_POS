@@ -1,37 +1,36 @@
-<!-- ══════════════════════════════════════════════════════════
-     LOGIN
-════════════════════════════════════════════════════════════ -->
-<div id="loginScreen">
-  <div class="login-box">
-    <!-- Logo -->
-    <div style="text-align:center;margin-bottom:24px;">
-      <div style="width:56px;height:56px;background:linear-gradient(135deg,#4f46e5,#818cf8);
-                  border-radius:14px;display:inline-flex;align-items:center;justify-content:center;
-                  font-size:1.6rem;margin-bottom:12px;">👗</div>
-      <h1 style="font-size:1.25rem;font-weight:800;margin:0">Velo</h1>
-      <p style="color:var(--muted);font-size:.8rem;margin:4px 0 0">Sistema de Punto de Venta</p>
+<div id="loginScreen" class="login-screen">
+  <section class="login-box" aria-labelledby="loginTitle">
+    <div class="login-brand">
+      <img
+        class="login-logo"
+        src="{{ url_for('static', filename='images/velo-logo.png') }}"
+        alt="Velo — POS & Gestión de Moda — Sistema de Punto de Venta"
+        width="415"
+        height="545">
+      <h1 id="loginTitle" class="login-title">Iniciar sesión</h1>
     </div>
 
-    <!-- Formulario -->
-    <div style="display:flex;flex-direction:column;gap:12px;">
-      <div>
-        <label style="font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;display:block;margin-bottom:5px;">Usuario</label>
-        <input id="loginUsuario" class="inp" type="text" placeholder="admin / cajero1"
+    <div class="login-form">
+      <div class="login-field">
+        <label class="login-label" for="loginUsuario">Usuario</label>
+        <input id="loginUsuario" class="inp" type="text" placeholder="Ej. cajero1"
                autocomplete="username" autofocus
                onkeydown="if(event.key==='Enter') document.getElementById('loginPin').focus()">
       </div>
-      <div>
-        <label style="font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;display:block;margin-bottom:5px;">PIN</label>
-        <input id="loginPin" class="inp" type="password" placeholder="••••"
-               autocomplete="current-password" maxlength="8"
-               onkeydown="if(event.key==='Enter') doLogin()">
+      <div class="login-field">
+        <label class="login-label" for="loginPin">PIN</label>
+        <div class="login-pin-field">
+          <input id="loginPin" class="inp" type="password" placeholder="Ingresa tu PIN"
+                 inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" maxlength="8"
+                 onkeydown="if(event.key==='Enter') doLogin()">
+          <button id="toggleLoginPin" class="login-pin-toggle" type="button"
+                  aria-controls="loginPin" aria-label="Mostrar PIN" aria-pressed="false"
+                  onclick="toggleLoginPin()">Ver</button>
+        </div>
       </div>
-      <div id="loginError" style="color:var(--danger);font-size:.78rem;min-height:16px;text-align:center;"></div>
-      <button id="btnLogin" class="btn-primary" onclick="doLogin()">Ingresar</button>
+      <div id="loginError" class="login-error" aria-live="polite"></div>
+      <button id="btnLogin" class="btn-primary login-submit" onclick="doLogin()">Ingresar</button>
+      <p class="login-help">Ingresa tu usuario y PIN para continuar.</p>
     </div>
-
-    <p style="text-align:center;font-size:.68rem;color:var(--muted);margin-top:20px;">
-      Demo: <strong style="color:#64748b;">admin</strong> / PIN <strong style="color:#64748b;">1234</strong>
-    </p>
-  </div>
+  </section>
 </div>

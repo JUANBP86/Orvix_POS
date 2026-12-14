@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS ventas (
                                     CHECK (tipo_pago IN ('contado','credito')),
     cliente_id      INTEGER         REFERENCES clientes(id),
     metodo_pago     VARCHAR(20)     NOT NULL DEFAULT 'efectivo'
-                                    CHECK (metodo_pago IN ('efectivo','tarjeta','transferencia','mixto')),
+                                    CHECK (metodo_pago IN ('efectivo','transferencia','mixto')),
     monto_recibido  NUMERIC(12,2),
     cambio          NUMERIC(12,2)   NOT NULL DEFAULT 0,
     notas           TEXT,
@@ -176,17 +176,21 @@ CREATE TABLE IF NOT EXISTS abonos_cartera (
     usuario_id      INTEGER         NOT NULL REFERENCES usuarios_cajas(id),
     monto           NUMERIC(12,2)   NOT NULL CHECK (monto > 0),
     metodo_pago     VARCHAR(20)     NOT NULL
-                                    CHECK (metodo_pago IN ('efectivo','tarjeta','transferencia','mixto')),
+                                    CHECK (metodo_pago IN ('efectivo','transferencia','mixto')),
     notas           TEXT,
     comprobante_path TEXT,
     fecha           TIMESTAMPTZ     NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE abonos_cartera
+    ADD COLUMN IF NOT EXISTS monto_efectivo NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (monto_efectivo >= 0),
+    ADD COLUMN IF NOT EXISTS monto_transferencia NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (monto_transferencia >= 0),
     ADD COLUMN IF NOT EXISTS comprobante_path TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_abonos_cuenta ON abonos_cartera (cuenta_id);
 CREATE INDEX IF NOT EXISTS idx_abonos_fecha ON abonos_cartera (fecha);
+
+ALTER TABLE abonos_cartera DROP COLUMN IF EXISTS monto_tarjeta;
 
 CREATE TABLE IF NOT EXISTS importes_cartera (
     id                  SERIAL          PRIMARY KEY,
@@ -219,12 +223,13 @@ CREATE TABLE IF NOT EXISTS cierres_caja (
     usuario_id          INTEGER         NOT NULL REFERENCES usuarios_cajas(id),
     total_transacciones INTEGER         NOT NULL DEFAULT 0,
     total_efectivo      NUMERIC(12,2)   NOT NULL DEFAULT 0,
-    total_tarjeta       NUMERIC(12,2)   NOT NULL DEFAULT 0,
     total_transferencia NUMERIC(12,2)   NOT NULL DEFAULT 0,
     total_general       NUMERIC(12,2)   NOT NULL DEFAULT 0,
     notas               TEXT,
     fecha               TIMESTAMPTZ     NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE cierres_caja DROP COLUMN IF EXISTS total_tarjeta;
 
 -- =============================================================
 -- SEED

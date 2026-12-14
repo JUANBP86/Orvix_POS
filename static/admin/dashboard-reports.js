@@ -52,11 +52,6 @@ async function renderDashboard() {
             <div class="kpi-lbl">Efectivo</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-icon">💳</div>
-            <div class="kpi-val">$${fmt(resumen.tarjeta)}</div>
-            <div class="kpi-lbl">Tarjeta</div>
-          </div>
-          <div class="kpi-card">
             <div class="kpi-icon">📱</div>
             <div class="kpi-val">$${fmt(resumen.transferencia)}</div>
             <div class="kpi-lbl">Transferencia</div>
@@ -245,7 +240,6 @@ async function renderReportes(desde, hasta) {
             <div class="chart-title">💳 Métodos de pago</div>
             ${[
               ["Efectivo", r.efectivo],
-              ["Tarjeta", r.tarjeta],
               ["Transferencia", r.transferencia],
               ["Mixto", r.mixto],
             ].map(([nombre, valor]) => `

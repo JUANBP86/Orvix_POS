@@ -151,7 +151,7 @@ async function renderCierres() {
           <table>
             <thead><tr>
               <th>#</th><th>Fecha</th><th>Cajero</th><th>Transacciones</th>
-              <th>Efectivo</th><th>Tarjeta</th><th>Transfer.</th><th>Total general</th>
+              <th>Efectivo</th><th>Transfer.</th><th>Total general</th>
             </tr></thead>
             <tbody>
               ${cierres.length ? cierres.map(c => `
@@ -161,10 +161,9 @@ async function renderCierres() {
                 <td>${c.cajero}</td>
                 <td style="text-align:center;">${c.total_transacciones}</td>
                 <td>$${fmt(c.total_efectivo)}</td>
-                <td>$${fmt(c.total_tarjeta)}</td>
                 <td>$${fmt(c.total_transferencia)}</td>
                 <td style="font-weight:800;color:var(--success);">$${fmt(c.total_general)}</td>
-              </tr>`).join("") : `<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--muted);">Sin cierres registrados</td></tr>`}
+              </tr>`).join("") : `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted);">Sin cierres registrados</td></tr>`}
             </tbody>
           </table>
         </div>`;

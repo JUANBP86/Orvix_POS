@@ -1,37 +1,41 @@
 <!-- ════════════════════════════════════════════════════════
      LOGIN ADMIN
 ════════════════════════════════════════════════════════ -->
-<div id="loginScreen" style="height:100vh;display:flex;align-items:center;justify-content:center;
-     background:radial-gradient(ellipse at 50% 35%,rgba(79,70,229,.08) 0%,transparent 65%),var(--bg);">
-  <div style="background:var(--surface);border:1px solid var(--border);border-radius:16px;
-              padding:38px 34px;width:360px;box-shadow:0 12px 40px rgba(15,23,42,.12);">
-    <div style="text-align:center;margin-bottom:24px;">
-      <div style="width:54px;height:54px;background:linear-gradient(135deg,#4f46e5,#818cf8);
-                  border-radius:14px;display:inline-flex;align-items:center;justify-content:center;
-                  font-size:1.5rem;margin-bottom:12px;">⚙️</div>
-      <h1 style="font-size:1.2rem;font-weight:800;margin:0">Panel Administrativo</h1>
-      <p style="color:var(--muted);font-size:.78rem;margin:4px 0 0">Solo administradores</p>
+<div id="loginScreen" class="login-screen">
+  <section class="login-box" aria-labelledby="loginTitle">
+    <div class="login-brand">
+      <img
+        class="login-logo"
+        src="{{ url_for('static', filename='images/velo-logo.png') }}"
+        alt="Velo — POS & Gestión de Moda — Sistema de Punto de Venta"
+        width="415"
+        height="545">
+      <h1 id="loginTitle" class="login-title">Acceso administrativo</h1>
     </div>
-    <div style="display:flex;flex-direction:column;gap:11px;">
-      <div>
-        <label class="form-label">Usuario</label>
-        <input id="loginUsuario" class="inp" type="text" placeholder="admin"
+
+    <div class="login-form">
+      <div class="login-field">
+        <label class="login-label" for="loginUsuario">Usuario</label>
+        <input id="loginUsuario" class="inp" type="text" placeholder="Ej. admin"
                autocomplete="username" autofocus
                onkeydown="if(event.key==='Enter') document.getElementById('loginPin').focus()">
       </div>
-      <div>
-        <label class="form-label">PIN</label>
-        <input id="loginPin" class="inp" type="password" placeholder="••••"
-               autocomplete="current-password" maxlength="8"
-               onkeydown="if(event.key==='Enter') doLogin()">
+      <div class="login-field">
+        <label class="login-label" for="loginPin">PIN</label>
+        <div class="login-pin-field">
+          <input id="loginPin" class="inp" type="password" placeholder="Ingresa tu PIN"
+                 inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" maxlength="8"
+                 onkeydown="if(event.key==='Enter') doLogin()">
+          <button id="toggleLoginPin" class="login-pin-toggle" type="button"
+                  aria-controls="loginPin" aria-label="Mostrar PIN" aria-pressed="false"
+                  onclick="toggleLoginPin()">Ver</button>
+        </div>
       </div>
-      <div id="loginError" style="color:var(--danger);font-size:.78rem;min-height:16px;text-align:center;"></div>
-      <button id="btnLogin" class="btn btn-primary" style="width:100%;justify-content:center;" onclick="doLogin()">
-        Ingresar al backoffice
-      </button>
+      <div id="loginError" class="login-error" aria-live="polite"></div>
+      <button id="btnLogin" class="btn btn-primary login-submit" onclick="doLogin()">Ingresar al backoffice</button>
+      <p class="login-help">Solo para usuarios con permisos de administrador.</p>
     </div>
-    <p style="text-align:center;font-size:.68rem;color:var(--muted);margin-top:18px;">
-      <a href="/pos" style="color:#4338ca;text-decoration:none;">← Volver al POS</a>
-    </p>
-  </div>
+
+    <a class="login-back-link" href="/pos">← Volver al POS</a>
+  </section>
 </div>

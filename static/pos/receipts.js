@@ -17,7 +17,11 @@ async function mostrarTicket(ventaId, cambioVenta = 0, esCopia = false) {
         document.getElementById("ticketNumero").textContent  = ventaId;
         document.getElementById("ticketCajero").textContent  = venta.cajero_nombre;
         document.getElementById("ticketTipo").textContent    = venta.tipo_venta === "mayoreo" ? "Al por mayor" : "Por prenda";
-        const metodo = venta.metodo_pago.charAt(0).toUpperCase() + venta.metodo_pago.slice(1);
+        const metodo = ({
+            efectivo: "Efectivo",
+            transferencia: "Transferencia",
+            mixto: "Mixto",
+        })[venta.metodo_pago] || "—";
         document.getElementById("ticketMetodo").textContent = venta.tipo_pago === "credito"
             ? Number(venta.monto_recibido) > 0 ? `Crédito · abono inicial ${metodo}` : "Crédito · sin abono inicial"
             : `Contado · ${metodo}`;

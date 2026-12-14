@@ -2,6 +2,14 @@
 // CARTERA
 // ═══════════════════════════════════════════════════════════════
 
+function etiquetaMetodoAbonoAdmin(metodo) {
+    return ({
+        efectivo: "Efectivo",
+        transferencia: "Transferencia",
+        mixto: "Mixto",
+    })[metodo] || "—";
+}
+
 async function renderCartera() {
     const main = document.getElementById("mainContent");
     main.innerHTML = spinner("Cargando cartera…");
@@ -254,16 +262,10 @@ function renderCarteraDrawerAdmin(cuenta) {
     const listaAbonos = abonos.length ? abonos.map(abono => {
         const desglose = [
             ["Efectivo", abono.monto_efectivo],
-            ["Tarjeta", abono.monto_tarjeta],
             ["Transferencia", abono.monto_transferencia],
         ].filter(([, monto]) => Number(monto) > 0)
             .map(([medio, monto]) => `${medio} $${fmtMoney(monto)}`).join(" + ");
-        const metodo = ({
-            efectivo: "Efectivo",
-            tarjeta: "Tarjeta",
-            transferencia: "Transferencia",
-            mixto: "Mixto",
-        })[abono.metodo_pago] || abono.metodo_pago || "—";
+        const metodo = etiquetaMetodoAbonoAdmin(abono.metodo_pago);
         const reversado = abono.revertido
             ? `<div class="cartera-drawer-reversed">Reversado ${esc(abono.reversion_fecha || "")} por ${esc(abono.reversion_usuario || "Admin")}${abono.motivo_reversion ? ` · ${esc(abono.motivo_reversion)}` : ""}</div>`
             : `<button class="btn btn-danger btn-sm" type="button" onclick="reversarAbonoAdmin(${Number(cuenta.id)},${Number(abono.id)})">Reversar</button>`;
@@ -436,9 +438,8 @@ function exportarAbonosCarteraAdmin() {
             abono.fecha,
             abono.usuario || "",
             Number(abono.monto).toFixed(2),
-            abono.metodo_pago,
+            etiquetaMetodoAbonoAdmin(abono.metodo_pago),
             Number(abono.monto_efectivo || 0).toFixed(2),
-            Number(abono.monto_tarjeta || 0).toFixed(2),
             Number(abono.monto_transferencia || 0).toFixed(2),
             abono.revertido ? "Reversado" : "Vigente",
             abono.motivo_reversion || "",
@@ -453,7 +454,7 @@ function exportarAbonosCarteraAdmin() {
     descargarCsvCartera("abonos-cartera", [
         "abono_id", "cliente", "numero_cliente", "origen", "factura",
         "fecha", "recibido_por", "monto", "metodo_pago", "monto_efectivo",
-        "monto_tarjeta", "monto_transferencia", "estado", "motivo_reversion",
+        "monto_transferencia", "estado", "motivo_reversion",
         "fecha_reversion", "reversado_por",
     ], filas);
 }
@@ -820,7 +821,6 @@ async function verReciboAbonoAdmin(cuentaId, abonoId) {
         const origen = abono.origen === "venta" ? `Factura #${Number(abono.venta_id)}` : "Cartera anterior";
         const desglose = [
             ["Efectivo", abono.monto_efectivo],
-            ["Tarjeta", abono.monto_tarjeta],
             ["Transferencia", abono.monto_transferencia],
         ].filter(([, monto]) => Number(monto) > 0)
             .map(([medio, monto]) => `${medio}: $${fmtMoney(monto)}`).join(" · ");
@@ -835,7 +835,7 @@ async function verReciboAbonoAdmin(cuentaId, abonoId) {
             <p><strong>Recibido por:</strong> ${esc(abono.cajero)}</p>
             <hr>
             <p><strong>Abono:</strong> $${fmtMoney(abono.monto)}</p>
-            <p><strong>Medio de pago:</strong> ${esc(abono.metodo_pago)}</p>
+            <p><strong>Medio de pago:</strong> ${esc(etiquetaMetodoAbonoAdmin(abono.metodo_pago))}</p>
             ${abono.metodo_pago === "mixto" && desglose ? `<p><strong>Desglose:</strong> ${esc(desglose)}</p>` : ""}
             <p><strong>Saldo anterior:</strong> $${fmtMoney(abono.saldo_antes)}</p>
             <p><strong>Saldo después del abono:</strong> $${fmtMoney(abono.saldo_despues)}</p>
@@ -914,7 +914,7 @@ function verEstadoCuentaAdmin(clienteId) {
             <span> · Total $${fmtMoney(c.total)} · Abonado $${fmtMoney(Number(c.total) - Number(c.saldo_pendiente))} · Pendiente $${fmtMoney(c.saldo_pendiente)}</span>
             ${c.descripcion ? `<div>${esc(c.descripcion)}</div>` : ""}
             <div style="font-size:.82rem;margin-top:5px;">Cuotas: ${(c.cuotas || []).map(q => `#${Number(q.numero)} vence ${esc(q.vencimiento)}: $${fmtMoney(q.monto)} (abonado $${fmtMoney(q.abonado)})`).join(" · ") || "Sin cuotas"}</div>
-            <div style="font-size:.82rem;margin-top:4px;">Abonos: ${(c.abonos || []).map(a => `${esc(a.fecha)} $${fmtMoney(a.monto)} (${esc(a.metodo_pago)})`).join(" · ") || "Sin abonos"}</div>
+            <div style="font-size:.82rem;margin-top:4px;">Abonos: ${(c.abonos || []).map(a => `${esc(a.fecha)} $${fmtMoney(a.monto)} (${esc(etiquetaMetodoAbonoAdmin(a.metodo_pago))})`).join(" · ") || "Sin abonos"}</div>
           </section>`).join("")}
       </div>`;
     document.getElementById("modalEstadoCuentaOverlay").classList.remove("hidden");

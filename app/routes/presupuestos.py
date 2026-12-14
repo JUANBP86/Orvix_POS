@@ -369,7 +369,7 @@ def cambiar_estado_presupuesto(presupuesto_id):
 def convertir_presupuesto(presupuesto_id):
     datos = request.get_json(silent=True) or {}
     metodo = datos.get("metodo_pago", "efectivo")
-    if metodo not in ("efectivo", "tarjeta", "transferencia"):
+    if metodo not in ("efectivo", "transferencia"):
         return jsonify({"error": "Método de pago inválido"}), 400
     try:
         monto_recibido = _decimal(datos.get("monto_recibido", 0), "Monto recibido")

@@ -2,6 +2,14 @@
 // VENTAS
 // ═══════════════════════════════════════════════════════════════
 
+function etiquetaMetodoVentaAdmin(metodo) {
+    return ({
+        efectivo: "Efectivo",
+        transferencia: "Transferencia",
+        mixto: "Mixto",
+    })[metodo] || "—";
+}
+
 async function renderVentas(fechaFiltro = "") {
     const main = document.getElementById("mainContent");
     main.innerHTML = spinner("Cargando ventas…");
@@ -60,7 +68,7 @@ async function renderVentas(fechaFiltro = "") {
                 <td>${v.hora}</td>
                 <td>${v.cajero}</td>
                 <td><span class="badge ${v.tipo_venta==='mayoreo' ? 'badge-yellow' : 'badge-blue'}">${v.tipo_venta}</span></td>
-                <td>${v.tipo_pago === 'credito' ? 'Crédito' : v.metodo_pago}</td>
+                <td>${v.tipo_pago === 'credito' ? 'Crédito' : etiquetaMetodoVentaAdmin(v.metodo_pago)}</td>
                 <td style="font-weight:700;color:var(--success);">$${fmt(v.total)}</td>
                 <td><span class="badge badge-green">Activa</span></td>
                 <td>
@@ -97,7 +105,7 @@ async function verDetalleVenta(id) {
           <span>📅 ${venta.fecha}</span>
           <span>👤 ${venta.cajero_nombre}</span>
           <span>🏷️ ${venta.tipo_venta === 'mayoreo' ? 'Al por mayor' : 'Por prenda'}</span>
-          <span>💳 ${venta.tipo_pago === 'credito' ? 'A crédito' : `Contado · ${venta.metodo_pago}`}</span>
+          <span>💳 ${venta.tipo_pago === 'credito' ? 'A crédito' : `Contado · ${etiquetaMetodoVentaAdmin(venta.metodo_pago)}`}</span>
           ${venta.cliente_nombre ? `<span>👤 ${esc(venta.cliente_nombre)} · Cliente #${Number(venta.cliente_numero)}</span>` : ''}
           ${venta.tipo_pago === 'credito' ? `<span>Saldo pendiente: $${fmt(venta.saldo_pendiente)}</span>` : ''}
           ${venta.anulada ? '<span style="color:var(--danger);font-weight:700;">❌ ANULADA</span>' : ''}
@@ -252,7 +260,7 @@ async function renderVentas(desde, hasta) {
                   <td style="font-size:.78rem;">${v.hora}</td>
                   <td>${v.cajero}</td>
                   <td><span class="badge ${badgeTipo}">${v.tipo_venta}</span></td>
-                  <td style="font-size:.78rem;">${v.tipo_pago === "credito" ? "Crédito" : v.metodo_pago}</td>
+                  <td style="font-size:.78rem;">${v.tipo_pago === "credito" ? "Crédito" : etiquetaMetodoVentaAdmin(v.metodo_pago)}</td>
                   <td style="font-weight:700;color:var(--success);">$${fmt(v.total)}</td>
                   <td><span class="badge ${badgeEst}">${estTxt}</span></td>
                   <td>

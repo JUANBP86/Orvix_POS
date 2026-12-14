@@ -163,7 +163,7 @@ La sección **Cartera** del backoffice permite:
 - Buscar por cliente o número asignado y filtrar cuentas pendientes, vencidas o pagadas.
 - Consultar el estado consolidado de un cliente, sus facturas, cuotas, vencimientos y abonos.
 - Registrar abonos parciales, consultar e imprimir su recibo o guardar el comprobante como PDF.
-- Registrar abonos combinando efectivo, tarjeta y transferencia, con el desglose en el recibo.
+- Registrar abonos combinando efectivo y transferencia, con el desglose en el recibo.
 - Reversar un abono equivocado conservando el movimiento original, el motivo, el administrador y la fecha; el saldo y las cuotas se actualizan.
 - Registrar seguimientos de cobro con resultado, canal, notas, teléfono y próxima fecha de contacto.
 - Ajustar el plan de cuotas sin alterar el saldo pendiente ni eliminar cuotas que ya tengan abonos.

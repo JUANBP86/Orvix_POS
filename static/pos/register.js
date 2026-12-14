@@ -39,7 +39,6 @@ async function verResumen() {
         <!-- Métodos de pago -->
         <div class="resumen-section">
             <div class="resumen-fila"><span>💵 Efectivo</span><strong>$${fmt(resumen.efectivo)}</strong></div>
-            <div class="resumen-fila"><span>💳 Tarjeta</span><strong>$${fmt(resumen.tarjeta)}</strong></div>
             <div class="resumen-fila"><span>📱 Transferencia</span><strong>$${fmt(resumen.transferencia)}</strong></div>
         </div>
 
@@ -100,7 +99,6 @@ async function mostrarCierre() {
         <div class="resumen-section" style="font-size:0.82rem">
             <div class="resumen-fila"><span>Operaciones contabilizadas</span><strong>${resumen.total_transacciones}</strong></div>
             <div class="resumen-fila"><span>💵 Efectivo</span><span>$${fmt(resumen.total_efectivo)}</span></div>
-            <div class="resumen-fila"><span>💳 Tarjeta</span><span>$${fmt(resumen.total_tarjeta)}</span></div>
             <div class="resumen-fila"><span>📱 Transferencia</span><span>$${fmt(resumen.total_transferencia)}</span></div>
             <div class="resumen-fila" style="font-weight:800;font-size:1rem;padding-top:8px;border-top:1px solid #e2e8f0">
                 <span>Total a registrar</span>

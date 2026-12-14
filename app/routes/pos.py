@@ -734,7 +734,7 @@ def crear_venta():
     {
       "tipo_venta":    "detal" | "mayoreo",
       "tipo_pago":     "contado" | "credito",
-      "metodo_pago":   "efectivo" | "tarjeta" | "transferencia" | "mixto",
+      "metodo_pago":   "efectivo" | "transferencia" | "mixto",
       "monto_recibido": 50000,        // opcional, para calcular cambio
       "cliente":       {"numero_cliente": 123, "nombre": "...", "telefono": "..."},
       "cuotas":        [{"monto": 50000, "fecha_vencimiento": "YYYY-MM-DD"}],
@@ -768,7 +768,7 @@ def crear_venta():
         return jsonify({"error": "tipo_venta debe ser 'detal' o 'mayoreo'"}), 400
     if tipo_pago not in ("contado", "credito"):
         return jsonify({"error": "tipo_pago debe ser 'contado' o 'credito'"}), 400
-    if metodo not in ("efectivo", "tarjeta", "transferencia", "mixto"):
+    if metodo not in ("efectivo", "transferencia", "mixto"):
         return jsonify({"error": "metodo_pago inválido"}), 400
     if descuento < 0:
         return jsonify({"error": "El descuento no puede ser negativo"}), 400
@@ -954,18 +954,16 @@ def crear_venta():
             if abono_inicial > 0:
                 desglose_inicial = {
                     "efectivo": abono_inicial if metodo == "efectivo" else 0,
-                    "tarjeta": abono_inicial if metodo == "tarjeta" else 0,
                     "transferencia": abono_inicial if metodo == "transferencia" else 0,
                 }
                 cur.execute(
                     """INSERT INTO abonos_cartera
                            (cuenta_id, usuario_id, monto, metodo_pago, notas,
-                            monto_efectivo, monto_tarjeta, monto_transferencia)
-                       VALUES (%s,%s,%s,%s,'Abono inicial de factura',%s,%s,%s)""",
+                            monto_efectivo, monto_transferencia)
+                       VALUES (%s,%s,%s,%s,'Abono inicial de factura',%s,%s)""",
                     (
                         cuenta_id, request.user_id, abono_inicial, metodo,
-                        desglose_inicial["efectivo"], desglose_inicial["tarjeta"],
-                        desglose_inicial["transferencia"],
+                        desglose_inicial["efectivo"], desglose_inicial["transferencia"],
                     ),
                 )
 
@@ -1191,7 +1189,6 @@ def listar_cartera():
                                   'monto', a.monto,
                                   'metodo_pago', a.metodo_pago,
                                   'monto_efectivo', a.monto_efectivo,
-                                  'monto_tarjeta', a.monto_tarjeta,
                                   'monto_transferencia', a.monto_transferencia,
                                   'tiene_comprobante', a.comprobante_path IS NOT NULL,
                                   'usuario', u.nombre,
@@ -1451,9 +1448,9 @@ def registrar_abono(cuenta_id: int):
     metodo = d.get("metodo_pago", "efectivo")
     if monto <= 0:
         return jsonify({"error": "El abono debe ser mayor que cero"}), 400
-    if metodo not in ("efectivo", "tarjeta", "transferencia", "mixto"):
+    if metodo not in ("efectivo", "transferencia", "mixto"):
         return jsonify({"error": "Método de pago inválido"}), 400
-    partes = {"efectivo": 0.0, "tarjeta": 0.0, "transferencia": 0.0}
+    partes = {"efectivo": 0.0, "transferencia": 0.0}
     if metodo == "mixto":
         desglose = d.get("desglose")
         if isinstance(desglose, str):
@@ -1463,6 +1460,8 @@ def registrar_abono(cuenta_id: int):
                 desglose = None
         if not isinstance(desglose, dict):
             return jsonify({"error": "Indica el desglose del abono mixto"}), 400
+        if any(medio not in partes for medio in desglose):
+            return jsonify({"error": "El desglose incluye un método de pago no disponible"}), 400
         try:
             for medio in partes:
                 valor = desglose.get(medio, 0)
@@ -1527,12 +1526,12 @@ def registrar_abono(cuenta_id: int):
             cur.execute(
                 """INSERT INTO abonos_cartera
                        (cuenta_id, usuario_id, monto, metodo_pago, notas,
-                        monto_efectivo, monto_tarjeta, monto_transferencia, comprobante_path)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        monto_efectivo, monto_transferencia, comprobante_path)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
                    RETURNING id""",
                 (
                     cuenta_id, request.user_id, monto, metodo, d.get("notas"),
-                    partes["efectivo"], partes["tarjeta"], partes["transferencia"],
+                    partes["efectivo"], partes["transferencia"],
                     referencia_comprobante,
                 ),
             )
@@ -1889,7 +1888,7 @@ def detalle_abono_cartera(cuenta_id: int, abono_id: int):
     with db.cursor() as cur:
         cur.execute(
             """SELECT a.id AS abono_id, a.monto, a.metodo_pago, a.notas,
-                      a.monto_efectivo, a.monto_tarjeta, a.monto_transferencia,
+                      a.monto_efectivo, a.monto_transferencia,
                       to_char(a.fecha AT TIME ZONE 'America/Bogota',
                               'DD/MM/YYYY HH24:MI') AS fecha,
                       c.id AS cuenta_id, c.origen, c.venta_id, c.descripcion,
@@ -2014,10 +2013,6 @@ def ventas_hoy():
                   + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
                               WHERE a.metodo_pago = 'efectivo'
                                 AND a.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date), 0) AS efectivo,
-                COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'tarjeta' THEN total ELSE 0 END), 0)
-                  + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
-                              WHERE a.metodo_pago = 'tarjeta'
-                                AND a.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date), 0) AS tarjeta,
                 COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'transferencia' THEN total ELSE 0 END), 0)
                   + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
                               WHERE a.metodo_pago = 'transferencia'
@@ -2105,7 +2100,6 @@ def ventas_historial():
                 COUNT(*)                                                                        AS total_ventas,
                 COALESCE(SUM(total), 0)                                                         AS total_general,
                 COALESCE(SUM(CASE WHEN metodo_pago='efectivo'      THEN total ELSE 0 END), 0)   AS efectivo,
-                COALESCE(SUM(CASE WHEN metodo_pago='tarjeta'       THEN total ELSE 0 END), 0)   AS tarjeta,
                 COALESCE(SUM(CASE WHEN metodo_pago='transferencia' THEN total ELSE 0 END), 0)   AS transferencia,
                 COALESCE(SUM(CASE WHEN tipo_venta='detal'          THEN total ELSE 0 END), 0)   AS total_detal,
                 COALESCE(SUM(CASE WHEN tipo_venta='mayoreo'        THEN total ELSE 0 END), 0)   AS total_mayoreo
@@ -2245,7 +2239,6 @@ def _obtener_reporte(desde, hasta):
                  COALESCE(SUM(CASE WHEN tipo_venta='detal' THEN total ELSE 0 END), 0) AS detal,
                  COALESCE(SUM(CASE WHEN tipo_venta='mayoreo' THEN total ELSE 0 END), 0) AS mayoreo,
                  COALESCE(SUM(CASE WHEN metodo_pago='efectivo' THEN total ELSE 0 END), 0) AS efectivo,
-                 COALESCE(SUM(CASE WHEN metodo_pago='tarjeta' THEN total ELSE 0 END), 0) AS tarjeta,
                  COALESCE(SUM(CASE WHEN metodo_pago='transferencia' THEN total ELSE 0 END), 0) AS transferencia,
                  COALESCE(SUM(CASE WHEN metodo_pago='mixto' THEN total ELSE 0 END), 0) AS mixto,
                  COALESCE(SUM(CASE WHEN tipo_pago='credito' THEN total ELSE 0 END), 0) AS credito
@@ -2485,8 +2478,6 @@ def _resumen_cierre_usuario(cur, usuario_id):
                SELECT COUNT(*) FILTER (WHERE tipo_pago = 'contado') AS transacciones,
                       COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'efectivo'
                                         THEN total ELSE 0 END), 0) AS efectivo,
-                      COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'tarjeta'
-                                        THEN total ELSE 0 END), 0) AS tarjeta,
                       COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'transferencia'
                                         THEN total ELSE 0 END), 0) AS transferencia,
                       COALESCE(SUM(CASE WHEN tipo_pago = 'contado' THEN total ELSE 0 END), 0) AS total
@@ -2499,7 +2490,6 @@ def _resumen_cierre_usuario(cur, usuario_id):
            abonos_usuario AS (
                SELECT COUNT(*) AS transacciones,
                       COALESCE(SUM(a.monto_efectivo), 0) AS efectivo,
-                      COALESCE(SUM(a.monto_tarjeta), 0) AS tarjeta,
                       COALESCE(SUM(a.monto_transferencia), 0) AS transferencia,
                       COALESCE(SUM(a.monto), 0) AS total
                  FROM abonos_cartera a
@@ -2512,7 +2502,6 @@ def _resumen_cierre_usuario(cur, usuario_id):
            )
            SELECT v.transacciones + a.transacciones AS total_transacciones,
                   v.efectivo + a.efectivo AS total_efectivo,
-                  v.tarjeta + a.tarjeta AS total_tarjeta,
                   v.transferencia + a.transferencia AS total_transferencia,
                   v.total + a.total AS total_general
              FROM ventas_usuario v
@@ -2549,14 +2538,13 @@ def cierre_caja():
         cur.execute(
             """INSERT INTO cierres_caja
                    (usuario_id, total_transacciones, total_efectivo,
-                    total_tarjeta, total_transferencia, total_general, notas)
-               VALUES (%s,%s,%s,%s,%s,%s,%s)
+                    total_transferencia, total_general, notas)
+               VALUES (%s,%s,%s,%s,%s,%s)
                RETURNING id""",
             (
                 request.user_id,
                 res["total_transacciones"],
                 res["total_efectivo"],
-                res["total_tarjeta"],
                 res["total_transferencia"],
                 res["total_general"],
                 notas.strip(),
@@ -2576,7 +2564,7 @@ def historial_cierres():
         cur.execute(
             """SELECT cc.id, u.nombre AS cajero,
                       cc.total_transacciones, cc.total_efectivo,
-                      cc.total_tarjeta, cc.total_transferencia, cc.total_general,
+                      cc.total_transferencia, cc.total_general,
                       to_char(cc.fecha AT TIME ZONE 'America/Bogota',
                               'DD/MM/YYYY HH24:MI') AS fecha
                FROM   cierres_caja cc

@@ -40,6 +40,8 @@ window.addEventListener("DOMContentLoaded", () => {
     document.getElementById("btnCancelarCierre")?.addEventListener("click", cerrarModalCierre);
     if (token && usuario) {
         mostrarPOS();
+    } else {
+        document.getElementById("loginUsuario").focus();
     }
     // Captura global de teclas: scanner HID + atajos
     document.addEventListener("keydown", onKeyDown);
@@ -78,6 +80,16 @@ function manejarAccionHeader(event) {
 // ═══════════════════════════════════════════════════════════════
 // LOGIN
 // ═══════════════════════════════════════════════════════════════
+
+function toggleLoginPin() {
+    const pin = document.getElementById("loginPin");
+    const boton = document.getElementById("toggleLoginPin");
+    const visible = pin.type === "password";
+    pin.type = visible ? "text" : "password";
+    boton.textContent = visible ? "Ocultar" : "Ver";
+    boton.setAttribute("aria-label", visible ? "Ocultar PIN" : "Mostrar PIN");
+    boton.setAttribute("aria-pressed", String(visible));
+}
 
 async function doLogin() {
     const usr = document.getElementById("loginUsuario").value.trim();
