@@ -19,6 +19,8 @@ def create_app():
     # Rutas API
     from .routes.pos import pos_bp
     app.register_blueprint(pos_bp, url_prefix="/api/pos")
+    from .routes.presupuestos import presupuestos_bp
+    app.register_blueprint(presupuestos_bp, url_prefix="/api/pos")
 
     # Ruta principal — sirve el frontend
     from .routes.frontend import frontend_bp

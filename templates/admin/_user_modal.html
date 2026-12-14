@@ -1,0 +1,35 @@
+<!-- Modal Usuario (crear/editar) -->
+<div id="modalUsuarioOverlay" class="overlay hidden" onclick="if(event.target===this) cerrarModalUsuario()">
+  <div class="modal sm">
+    <div class="modal-header">
+      <span class="modal-title" id="modalUsuarioTitulo">Nuevo usuario</span>
+      <button class="btn-close" onclick="cerrarModalUsuario()">✕</button>
+    </div>
+    <form id="formUsuario" onsubmit="guardarUsuario(event)">
+      <input type="hidden" id="usuId">
+      <div class="form-group">
+        <label class="form-label">Nombre completo *</label>
+        <input class="inp" id="usuNombre" required placeholder="Cajero 3">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Usuario (login) *</label>
+        <input class="inp" id="usuUsuario" required placeholder="cajero3">
+      </div>
+      <div class="form-group">
+        <label class="form-label">PIN <span id="pinHelp" style="color:var(--muted)">(requerido)</span></label>
+        <input class="inp" id="usuPin" type="password" maxlength="8" placeholder="••••">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Rol</label>
+        <select class="inp" id="usuRol">
+          <option value="cajero">Cajero</option>
+          <option value="admin">Administrador</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px;">
+        <button type="button" class="btn btn-ghost" onclick="cerrarModalUsuario()">Cancelar</button>
+        <button type="submit" class="btn btn-success">Guardar</button>
+      </div>
+    </form>
+  </div>
+</div>

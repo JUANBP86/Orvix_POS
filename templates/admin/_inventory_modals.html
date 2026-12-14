@@ -1,0 +1,154 @@
+<!-- Bodegas e inventario -->
+<div id="modalBodegasOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalBodegasTitulo" onclick="if(event.target===this) cerrarGestionBodegas()">
+  <div class="modal" style="width:min(760px,calc(100vw - 24px));">
+    <div class="modal-header">
+      <span class="modal-title" id="modalBodegasTitulo">Bodegas e inventario</span>
+      <button class="btn-close" type="button" onclick="cerrarGestionBodegas()">✕</button>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label class="form-label">Código</label><input id="bodegaCodigo" class="inp" maxlength="30" placeholder="NORTE"></div>
+      <div class="form-group"><label class="form-label">Nombre</label><input id="bodegaNombre" class="inp" maxlength="100" placeholder="Bodega Norte"></div>
+      <div class="form-group"><label class="form-label">Principal</label><select id="bodegaPrincipal" class="inp"><option value="false">No</option><option value="true">Sí</option></select></div>
+    </div>
+    <button class="btn btn-primary" type="button" onclick="crearBodegaAdmin()" style="margin-bottom:12px;">Crear bodega</button>
+    <div style="border-top:1px solid var(--border);margin:4px 0 12px;"></div>
+    <div class="form-row">
+      <div class="form-group">
+        <label class="form-label">Tipo de movimiento</label>
+        <select id="movInventarioTipo" class="inp" onchange="ajustarCamposMovimientoInventario()">
+          <option value="entrada">Entrada</option>
+          <option value="salida">Salida</option>
+          <option value="traslado">Traslado</option>
+          <option value="ajuste">Ajuste</option>
+        </select>
+      </div>
+      <div class="form-group"><label class="form-label">Producto</label><select id="movInventarioProducto" class="inp"></select></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group" id="movOrigenGrupo"><label class="form-label">Bodega origen</label><select id="movInventarioOrigen" class="inp"></select></div>
+      <div class="form-group" id="movDestinoGrupo"><label class="form-label">Bodega destino</label><select id="movInventarioDestino" class="inp"></select></div>
+      <div class="form-group"><label class="form-label">Cantidad / stock final</label><input id="movInventarioCantidad" class="inp" type="number" min="1" step="1" value="1"></div>
+    </div>
+    <div class="form-row hidden" id="movCostoGrupo">
+      <div class="form-group">
+        <label class="form-label">Costo unitario de compra (CNY)</label>
+        <input id="movCostoCny" class="inp" type="number" min="0.0001" step="0.0001" placeholder="Ej. 25.50">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Tasa COP por 1 CNY</label>
+        <input id="movTasaCambio" class="inp" type="number" min="0.0001" step="0.0001" placeholder="Ej. 580.00">
+      </div>
+    </div>
+    <button class="btn btn-ghost" type="button" onclick="registrarMovimientoInventarioAdmin()">Registrar movimiento</button>
+    <div id="bodegasResumen" style="display:grid;gap:8px;"></div>
+  </div>
+</div>
+
+<!-- Importar productos -->
+<div id="modalImportarProductosOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalImportarProductosTitulo" onclick="if(event.target===this) cerrarImportacionProductos()">
+  <div class="modal" style="width:min(720px,calc(100vw - 24px));">
+    <div class="modal-header">
+      <span class="modal-title" id="modalImportarProductosTitulo">Importación masiva de productos</span>
+      <button class="btn-close" type="button" onclick="cerrarImportacionProductos()">✕</button>
+    </div>
+    <div style="display:grid;gap:10px;">
+      <p style="font-size:.78rem;color:var(--muted);margin:0;">
+        Se insertan solo productos nuevos. Los códigos existentes y las filas duplicadas se reportarán como error.
+      </p>
+      <label class="form-group">
+        <span class="form-label">Archivo CSV o XLSX</span>
+        <input id="productosArchivoImportar" class="inp" type="file" accept=".csv,.xlsx">
+      </label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-ghost" type="button" onclick="previsualizarImportacionProductos()">Previsualizar</button>
+        <button class="btn btn-ghost" type="button" onclick="descargarPlantillaProductos()">Descargar plantilla CSV</button>
+        <button id="btnConfirmarImportacionProductos" class="btn btn-primary" type="button" onclick="confirmarImportacionProductos()" disabled>Importar registros válidos</button>
+      </div>
+      <div id="productosImportacionResumen" role="status" aria-live="polite" style="font-size:.78rem;color:var(--muted);"></div>
+      <div id="productosImportacionErrores" style="max-height:220px;overflow:auto;font-size:.75rem;"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Producto (crear/editar) -->
+<div id="modalProductoOverlay" class="overlay hidden" onclick="if(event.target===this) cerrarModalProducto()">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title" id="modalProductoTitulo">Nuevo producto</span>
+      <button class="btn-close" onclick="cerrarModalProducto()">✕</button>
+    </div>
+    <form id="formProducto" onsubmit="guardarProducto(event)">
+      <input type="hidden" id="prodId">
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Código de barras *</label>
+          <input class="inp" id="prodCodigo" required placeholder="EAN/UPC">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Referencia</label>
+          <input class="inp" id="prodReferencia" placeholder="Ref. interna">
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Nombre *</label>
+        <input class="inp" id="prodNombre" required placeholder="Camiseta Básica">
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Categoría</label>
+          <input class="inp" id="prodCategoria" list="catList" placeholder="Camisetas">
+          <datalist id="catList"></datalist>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Unidad</label>
+          <input class="inp" id="prodUnidad" value="und">
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Precio detal (COP) *</label>
+          <input class="inp" id="prodPrecioDetal" type="number" min="0" step="100" required placeholder="25000">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Precio mayoreo (COP)</label>
+          <input class="inp" id="prodPrecioMayoreo" type="number" min="0" step="100" placeholder="18000">
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Cant. mínima mayoreo</label>
+          <input class="inp" id="prodCantMinMay" type="number" min="1" value="6">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Costo de compra (CNY)</label>
+          <input class="inp" id="prodCosto" type="number" min="0" step="0.0001" placeholder="25.50">
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Tasa COP por 1 CNY</label>
+          <input class="inp" id="prodTasaCambio" type="number" min="0" step="0.0001" placeholder="580.00">
+        </div>
+        <div class="form-group">
+          <label class="form-label" id="prodStockLabel">Stock inicial</label>
+          <input class="inp" id="prodStock" type="number" min="0" value="0">
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Stock mínimo (alerta)</label>
+          <input class="inp" id="prodStockMin" type="number" min="0" value="2">
+        </div>
+        <div class="form-group"></div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Descripción</label>
+        <textarea class="inp" id="prodDescripcion" rows="2" style="resize:none" placeholder="Detalles adicionales…"></textarea>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px;">
+        <button type="button" class="btn btn-ghost" onclick="cerrarModalProducto()">Cancelar</button>
+        <button type="submit" class="btn btn-success" id="btnGuardarProducto">Guardar</button>
+      </div>
+    </form>
+  </div>
+</div>

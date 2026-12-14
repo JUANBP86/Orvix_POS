@@ -1,0 +1,25 @@
+<!-- Modal Cliente (crear/editar) -->
+<div id="modalClienteOverlay" class="overlay hidden" onclick="if(event.target===this) cerrarModalClienteAdmin()">
+  <div class="modal sm">
+    <div class="modal-header">
+      <span class="modal-title" id="modalClienteTitulo">Nuevo cliente</span>
+      <button class="btn-close" type="button" onclick="cerrarModalClienteAdmin()">✕</button>
+    </div>
+    <form id="formClienteAdmin" onsubmit="guardarClienteAdmin(event)">
+      <input type="hidden" id="clienteIdAdmin">
+      <div class="form-group">
+        <label class="form-label" for="clienteNombreAdmin">Nombre completo *</label>
+        <input class="inp" id="clienteNombreAdmin" maxlength="150" required>
+      </div>
+      <p id="clienteNumeroAsignadoAdmin" class="hidden" style="color:var(--muted);font-size:.82rem;"></p>
+      <div class="form-group">
+        <label class="form-label" for="clienteTelefonoAdmin">Teléfono</label>
+        <input class="inp" id="clienteTelefonoAdmin" type="tel" maxlength="30">
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px;">
+        <button type="button" class="btn btn-ghost" onclick="cerrarModalClienteAdmin()">Cancelar</button>
+        <button type="submit" class="btn btn-success" id="btnGuardarClienteAdmin">Guardar</button>
+      </div>
+    </form>
+  </div>
+</div>

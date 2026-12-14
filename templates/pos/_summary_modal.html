@@ -1,0 +1,12 @@
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: RESUMEN DEL DÍA
+════════════════════════════════════════════════════════════ -->
+<div id="resumenOverlay" class="overlay hidden" onclick="if(event.target===this) this.classList.add('hidden')">
+  <div class="modal-box wide">
+    <div class="modal-header">
+      <span class="modal-title">📊 Resumen general · Todos los cajeros</span>
+      <button class="btn-close" type="button" aria-label="Cerrar resumen" onclick="document.getElementById('resumenOverlay').classList.add('hidden')">✕</button>
+    </div>
+    <div id="resumenContenido"></div>
+  </div>
+</div>

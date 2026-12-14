@@ -1,0 +1,70 @@
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: PRESUPUESTO
+════════════════════════════════════════════════════════════ -->
+<div id="presupuestoPosOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="presupuestoPosTitulo" onclick="if(event.target===this) cerrarPresupuestoPos()">
+  <div class="modal-box receipt-history-box">
+    <div class="modal-header">
+      <span class="modal-title" id="presupuestoPosTitulo">🧾 Presupuestos</span>
+      <button class="btn-close" type="button" aria-label="Cerrar presupuestos" onclick="cerrarPresupuestoPos()">✕</button>
+    </div>
+    <div id="presupuestoPosListado">
+      <div class="receipt-history-filters" style="grid-template-columns:minmax(160px,1fr) 160px auto;">
+        <label for="presupuestoPosBuscar">Buscar
+          <input id="presupuestoPosBuscar" class="inp" type="search" placeholder="Número o cliente" oninput="buscarPresupuestosPos()">
+        </label>
+        <label for="presupuestoPosEstado">Estado
+          <select id="presupuestoPosEstado" class="inp" onchange="buscarPresupuestosPos()">
+            <option value="">Todos</option>
+            <option value="borrador">Borrador</option>
+            <option value="aprobado">Aprobado</option>
+            <option value="rechazado">Rechazado</option>
+            <option value="vencido">Vencido</option>
+            <option value="convertido">Convertido</option>
+          </select>
+        </label>
+        <button class="btn-cobrar" type="button" style="padding:9px 12px;" onclick="abrirFormularioPresupuestoPos()">+ Nuevo</button>
+      </div>
+      <div id="presupuestoPosEstadoTexto" class="receipt-history-status" role="status"></div>
+      <div class="receipt-history-table-wrap">
+        <table class="receipt-history-table">
+          <thead><tr><th>Número</th><th>Cliente</th><th>Vigencia</th><th>Total</th><th>Estado</th><th>Acción</th></tr></thead>
+          <tbody id="presupuestoPosFilas"></tbody>
+        </table>
+      </div>
+    </div>
+    <form id="presupuestoPosFormulario" class="hidden" onsubmit="guardarPresupuestoPos(event)">
+      <input type="hidden" id="presupuestoPosId">
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label" for="presupuestoPosTipo">Tipo de venta</label>
+          <select id="presupuestoPosTipo" class="inp" onchange="calcularPresupuestoPos()">
+            <option value="detal">Por prenda</option>
+            <option value="mayoreo">Mayoreo</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="presupuestoPosVigencia">Vigencia</label>
+          <input id="presupuestoPosVigencia" class="inp" type="date">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="presupuestoPosDescuento">Descuento global</label>
+          <input id="presupuestoPosDescuento" class="inp" type="number" min="0" step="0.01" value="0" oninput="calcularPresupuestoPos()">
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="presupuestoPosNotas">Notas</label>
+        <textarea id="presupuestoPosNotas" class="inp" rows="2" maxlength="1000"></textarea>
+      </div>
+      <div class="table-toolbar" style="margin:10px 0;">
+        <span class="table-toolbar-title">Productos</span>
+        <button class="btn-limpiar" type="button" style="width:auto;margin:0;" onclick="agregarLineaPresupuestoPos()">+ Agregar producto</button>
+      </div>
+      <div id="presupuestoPosLineas" style="display:grid;gap:8px;"></div>
+      <div style="text-align:right;font-weight:800;margin-top:12px;">Total: <span id="presupuestoPosTotal">$0</span></div>
+      <div class="form-row" style="margin-top:12px;">
+        <button class="btn-limpiar" type="button" onclick="volverListadoPresupuestosPos()">Volver</button>
+        <button id="presupuestoPosGuardar" class="btn-primary" type="submit">Guardar presupuesto</button>
+      </div>
+    </form>
+  </div>
+</div>

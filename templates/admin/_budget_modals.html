@@ -1,0 +1,105 @@
+<!-- Presupuesto -->
+<div id="modalPresupuestoOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalPresupuestoTitulo" onclick="if(event.target===this) cerrarModalPresupuesto()">
+  <div class="modal presupuesto-modal">
+    <div class="modal-header">
+      <span class="modal-title" id="modalPresupuestoTitulo">Nuevo presupuesto</span>
+      <button class="btn-close" type="button" aria-label="Cerrar presupuesto" onclick="cerrarModalPresupuesto()">✕</button>
+    </div>
+    <form id="formPresupuesto" class="presupuesto-form" onsubmit="guardarPresupuesto(event)">
+      <input type="hidden" id="presupuestoId">
+      <div class="presupuesto-fields-grid">
+        <div class="form-group">
+          <label class="form-label" for="presupuestoCliente">Cliente</label>
+          <select id="presupuestoCliente" class="inp"><option value="">Cliente sin identificar</option></select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="presupuestoTipo">Tipo de venta</label>
+          <select id="presupuestoTipo" class="inp" onchange="calcularTotalPresupuesto()">
+            <option value="detal">Detal (por prenda)</option>
+            <option value="mayoreo">Mayoreo</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="presupuestoVigencia">Vigencia</label>
+          <input id="presupuestoVigencia" class="inp" type="date">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="presupuestoDescuento">Descuento global</label>
+          <input id="presupuestoDescuento" class="inp" type="number" min="0" step="0.01" value="0" oninput="calcularTotalPresupuesto()">
+        </div>
+      </div>
+      <div class="form-group presupuesto-notes">
+        <label class="form-label" for="presupuestoNotas">Notas</label>
+        <textarea id="presupuestoNotas" class="inp" rows="1" maxlength="1000" placeholder="Notas opcionales"></textarea>
+      </div>
+      <div class="presupuesto-products-toolbar">
+        <span class="table-toolbar-title">Productos</span>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="agregarLineaPresupuesto()">+ Agregar línea</button>
+      </div>
+      <div class="presupuesto-lines-scroll">
+        <div class="presupuesto-line-grid presupuesto-line-grid-header" aria-hidden="true">
+          <span>Producto</span>
+          <span>Disponibilidad (stock)</span>
+          <span>Cantidad</span>
+          <span>Precio unitario</span>
+          <span>Desc. línea</span>
+          <span>Subtotal</span>
+          <span></span>
+        </div>
+        <div id="presupuestoLineas" class="presupuesto-lines"></div>
+      </div>
+      <div class="presupuesto-footer">
+        <div class="presupuesto-summary" aria-live="polite">
+          <div><span>Subtotal</span><strong id="presupuestoSubtotal">$0</strong></div>
+          <div><span>Descuento</span><strong id="presupuestoDescuentoResumen">$0</strong></div>
+          <div class="presupuesto-summary-total"><span>Total</span><strong id="presupuestoTotal">$0</strong></div>
+        </div>
+        <div class="presupuesto-actions">
+          <button class="btn btn-ghost" type="button" onclick="cerrarModalPresupuesto()">Volver</button>
+          <button id="presupuestoGuardarBtn" class="btn btn-primary" type="submit">Guardar presupuesto</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="modalCotizacionPresupuestoOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalCotizacionPresupuestoTitulo" onclick="if(event.target===this) cerrarCotizacionPresupuestoAdmin()">
+  <section class="modal presupuesto-document-modal">
+    <header class="modal-header print-hide">
+      <span class="modal-title" id="modalCotizacionPresupuestoTitulo">Cotización lista para compartir</span>
+      <button class="btn-close" type="button" aria-label="Cerrar cotización" onclick="cerrarCotizacionPresupuestoAdmin()">✕</button>
+    </header>
+    <div id="presupuestoCotizacionContenido"></div>
+    <footer class="presupuesto-document-actions print-hide">
+      <button class="btn btn-ghost" type="button" onclick="cerrarCotizacionPresupuestoAdmin()">Cerrar</button>
+      <button id="btnImprimirCotizacionPresupuesto" class="btn btn-primary" type="button" onclick="imprimirCotizacionPresupuestoAdmin()">Imprimir / Guardar PDF</button>
+    </footer>
+  </section>
+</div>
+
+<div id="modalConvertirPresupuestoOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalConvertirPresupuestoTitulo" onclick="if(event.target===this) cerrarConvertirPresupuesto()">
+  <div class="modal sm">
+    <div class="modal-header">
+      <span class="modal-title" id="modalConvertirPresupuestoTitulo">Convertir presupuesto a venta</span>
+      <button class="btn-close" type="button" aria-label="Cerrar conversión" onclick="cerrarConvertirPresupuesto()">✕</button>
+    </div>
+    <input type="hidden" id="presupuestoConvertirId">
+    <div id="presupuestoConvertirResumen" style="font-size:.78rem;color:var(--muted);margin-bottom:10px;"></div>
+    <div class="form-group">
+      <label class="form-label" for="presupuestoMetodo">Método de pago</label>
+      <select id="presupuestoMetodo" class="inp">
+        <option value="efectivo">Efectivo</option>
+        <option value="tarjeta">Tarjeta</option>
+        <option value="transferencia">Transferencia</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="presupuestoRecibido">Monto recibido</label>
+      <input id="presupuestoRecibido" class="inp" type="number" min="0" step="0.01">
+    </div>
+    <div class="form-row" style="margin-top:12px;">
+      <button class="btn btn-ghost" type="button" onclick="cerrarConvertirPresupuesto()">Cancelar</button>
+      <button class="btn btn-primary" type="button" onclick="confirmarConversionPresupuesto()">Convertir a venta</button>
+    </div>
+  </div>
+</div>

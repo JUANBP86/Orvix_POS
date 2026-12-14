@@ -24,10 +24,12 @@ CREATE TABLE IF NOT EXISTS usuarios_cajas (
 CREATE TABLE IF NOT EXISTS clientes (
     id          SERIAL          PRIMARY KEY,
     nombre      VARCHAR(150)    NOT NULL,
-    documento   VARCHAR(40)     NOT NULL UNIQUE,
+    documento   VARCHAR(40)     UNIQUE,
     telefono    VARCHAR(30),
     creado_en   TIMESTAMPTZ     NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE clientes ALTER COLUMN documento DROP NOT NULL;
 
 -- ── categorias ──────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS categorias (
@@ -60,6 +62,79 @@ CREATE TABLE IF NOT EXISTS productos (
 CREATE INDEX IF NOT EXISTS idx_productos_codigo    ON productos (codigo_barras);
 CREATE INDEX IF NOT EXISTS idx_productos_nombre    ON productos USING gin(to_tsvector('spanish', nombre));
 CREATE INDEX IF NOT EXISTS idx_productos_categoria ON productos (categoria_id);
+ALTER TABLE productos ADD COLUMN IF NOT EXISTS tasa_cambio_cop NUMERIC(12,4) NOT NULL DEFAULT 0;
+ALTER TABLE productos ALTER COLUMN costo TYPE NUMERIC(12,4);
+
+CREATE TABLE IF NOT EXISTS bodegas (
+    id          SERIAL PRIMARY KEY,
+    codigo      VARCHAR(30) NOT NULL UNIQUE,
+    nombre      VARCHAR(100) NOT NULL,
+    principal   BOOLEAN NOT NULL DEFAULT FALSE,
+    activa      BOOLEAN NOT NULL DEFAULT TRUE,
+    creado_en   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_bodega_principal
+    ON bodegas(principal) WHERE principal=TRUE;
+
+INSERT INTO bodegas(codigo, nombre, principal, activa)
+VALUES ('PRINCIPAL', 'Principal', TRUE, TRUE)
+ON CONFLICT (codigo) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS inventario_bodegas (
+    id              SERIAL PRIMARY KEY,
+    producto_id     INTEGER NOT NULL REFERENCES productos(id) ON DELETE CASCADE,
+    bodega_id       INTEGER NOT NULL REFERENCES bodegas(id),
+    stock           INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+    actualizado_en  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (producto_id, bodega_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_inventario_bodegas_bodega
+    ON inventario_bodegas(bodega_id);
+
+INSERT INTO inventario_bodegas(producto_id, bodega_id, stock)
+SELECT p.id, b.id, p.stock_actual
+FROM productos p
+CROSS JOIN bodegas b
+WHERE b.principal=TRUE AND p.stock_actual>0
+ON CONFLICT (producto_id, bodega_id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS lotes_inventario (
+    id                      SERIAL PRIMARY KEY,
+    producto_id             INTEGER NOT NULL REFERENCES productos(id),
+    bodega_id               INTEGER NOT NULL REFERENCES bodegas(id),
+    cantidad_inicial        INTEGER NOT NULL CHECK (cantidad_inicial > 0),
+    cantidad_disponible     INTEGER NOT NULL CHECK (cantidad_disponible >= 0),
+    costo_unitario_cny      NUMERIC(12,4) NOT NULL CHECK (costo_unitario_cny > 0),
+    tasa_cambio_cop         NUMERIC(12,4) NOT NULL CHECK (tasa_cambio_cop > 0),
+    costo_unitario_cop      NUMERIC(14,4) NOT NULL CHECK (costo_unitario_cop > 0),
+    referencia              TEXT,
+    creado_por              INTEGER NOT NULL REFERENCES usuarios_cajas(id),
+    creado_en               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (cantidad_disponible <= cantidad_inicial)
+);
+
+CREATE INDEX IF NOT EXISTS idx_lotes_fifo
+    ON lotes_inventario(producto_id, bodega_id, creado_en, id)
+    WHERE cantidad_disponible > 0;
+
+CREATE TABLE IF NOT EXISTS movimientos_inventario (
+    id                SERIAL PRIMARY KEY,
+    tipo              VARCHAR(20) NOT NULL
+                      CHECK (tipo IN ('entrada','salida','traslado','ajuste','venta','anulacion_venta')),
+    bodega_origen_id  INTEGER REFERENCES bodegas(id),
+    bodega_destino_id INTEGER REFERENCES bodegas(id),
+    usuario_id        INTEGER NOT NULL REFERENCES usuarios_cajas(id),
+    producto_id       INTEGER NOT NULL REFERENCES productos(id),
+    cantidad          INTEGER NOT NULL CHECK (cantidad > 0),
+    referencia        VARCHAR(100),
+    notas             TEXT,
+    fecha             TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_movimientos_producto_fecha
+    ON movimientos_inventario(producto_id, fecha DESC);
 
 -- ── ventas ──────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS ventas (
@@ -124,8 +199,12 @@ CREATE TABLE IF NOT EXISTS abonos_cartera (
     metodo_pago     VARCHAR(20)     NOT NULL
                                     CHECK (metodo_pago IN ('efectivo','tarjeta','transferencia','mixto')),
     notas           TEXT,
+    comprobante_path TEXT,
     fecha           TIMESTAMPTZ     NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE abonos_cartera
+    ADD COLUMN IF NOT EXISTS comprobante_path TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_abonos_cuenta ON abonos_cartera (cuenta_id);
 CREATE INDEX IF NOT EXISTS idx_abonos_fecha ON abonos_cartera (fecha);
@@ -154,6 +233,21 @@ CREATE TABLE IF NOT EXISTS detalle_ventas (
 
 CREATE INDEX IF NOT EXISTS idx_detalle_venta    ON detalle_ventas (venta_id);
 CREATE INDEX IF NOT EXISTS idx_detalle_producto ON detalle_ventas (producto_id);
+ALTER TABLE detalle_ventas ADD COLUMN IF NOT EXISTS costo_total_cop NUMERIC(14,2);
+
+CREATE TABLE IF NOT EXISTS detalle_venta_lotes (
+    id                  SERIAL PRIMARY KEY,
+    detalle_venta_id    INTEGER NOT NULL REFERENCES detalle_ventas(id) ON DELETE CASCADE,
+    lote_id             INTEGER NOT NULL REFERENCES lotes_inventario(id),
+    cantidad            INTEGER NOT NULL CHECK (cantidad > 0),
+    costo_unitario_cny  NUMERIC(12,4) NOT NULL CHECK (costo_unitario_cny > 0),
+    tasa_cambio_cop     NUMERIC(12,4) NOT NULL CHECK (tasa_cambio_cop > 0),
+    costo_unitario_cop  NUMERIC(14,4) NOT NULL CHECK (costo_unitario_cop > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_detalle_venta_lotes_detalle
+    ON detalle_venta_lotes(detalle_venta_id);
+
 
 -- ── cierres_caja ────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS cierres_caja (

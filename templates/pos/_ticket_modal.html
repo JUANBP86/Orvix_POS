@@ -1,0 +1,111 @@
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: TICKET
+════════════════════════════════════════════════════════════ -->
+<div id="ticketOverlay" class="overlay hidden" onclick="if(event.target===this) cerrarTicket()">
+  <div style="background:#fff;border-radius:4px;padding:0;width:320px;max-height:92vh;
+              overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.7);">
+
+    <!-- Botones de acción (fuera del área de impresión) -->
+    <div id="ticketAcciones" style="background:#fff;border-radius:4px 4px 0 0;
+         display:flex;gap:8px;padding:10px 12px;border-bottom:2px solid #e2e8f0;">
+      <button id="ticketImprimirBtn" onclick="imprimirTicket()"
+              style="flex:1;background:#475569;border:none;color:#fff;border-radius:6px;
+                     padding:8px;font-size:.8rem;font-weight:700;cursor:pointer;">
+        🖨️ Imprimir
+      </button>
+      <button id="ticketCerrarBtn" onclick="cerrarTicket()"
+              style="flex:2;background:#15803d;border:none;color:#fff;border-radius:6px;
+                     padding:8px;font-size:.85rem;font-weight:800;cursor:pointer;">
+        + Nueva venta
+      </button>
+    </div>
+
+    <!-- RECIBO (área de impresión) -->
+    <div id="printArea" style="background:#fff;color:#000;font-family:'Courier New',Courier,monospace;
+         font-size:11px;padding:12px 14px;line-height:1.45;">
+
+      <div id="ticketCopiaLabel" class="receipt-copy-label">COPIA DE RECIBO · NO GENERA UNA NUEVA VENTA</div>
+
+      <!-- Encabezado empresa -->
+      <div style="text-align:center;margin-bottom:6px;">
+        <div style="font-size:14px;font-weight:900;letter-spacing:.5px;">VELO S.A.S</div>
+        <div>CL 15 # 8-32 LOCAL 101</div>
+        <div>BOGOTÁ D.C.</div>
+        <div>NIT: 900.123.456-1 &nbsp; TEL: 3101234567</div>
+      </div>
+
+      <div style="border-top:1px dashed #000;margin:6px 0;"></div>
+
+      <!-- Número + nombre cliente -->
+      <div style="margin-bottom:4px;">
+        <span style="font-size:13px;font-weight:900;">No: <span id="ticketNumero">#0</span></span>
+      </div>
+      <div style="margin-bottom:4px;">
+        Atendido por: <strong id="ticketCajero"></strong>
+      </div>
+      <div style="margin-bottom:2px;">
+        Tipo: <strong id="ticketTipo"></strong> &nbsp;|&nbsp; <span id="ticketMetodo"></span>
+      </div>
+      <div id="ticketClienteRow" style="display:none;margin-bottom:2px;">
+        Cliente: <strong id="ticketCliente"></strong>
+      </div>
+      <div id="ticketSaldoRow" style="display:none;margin-bottom:2px;font-weight:700;">
+        Abono: <span id="ticketAbono"></span> &nbsp; Pendiente: <span id="ticketSaldo"></span>
+      </div>
+
+      <div style="border-top:1px dashed #000;margin:6px 0;"></div>
+
+      <!-- Columnas cabecera -->
+      <div style="display:flex;justify-content:space-between;font-weight:700;
+                  border-bottom:1px dashed #000;padding-bottom:3px;margin-bottom:4px;">
+        <span>CAN. PRE. DESCRIPCIÓN</span>
+        <span>SUMA</span>
+      </div>
+
+      <!-- Líneas de productos -->
+      <div id="ticketLineas"></div>
+
+      <div style="border-top:1px dashed #000;margin:6px 0;"></div>
+
+      <!-- Totales -->
+      <div style="display:flex;justify-content:space-between;margin-bottom:2px;">
+        <span>Sub Total:</span>
+        <span id="ticketSubtotal"></span>
+      </div>
+      <div id="ticketDescuentoRow" style="display:flex;justify-content:space-between;margin-bottom:2px;">
+        <span>Dto. Total:</span>
+        <span id="ticketDescuento" style="color:#000;"></span>
+      </div>
+
+      <div style="border-top:1px dashed #000;margin:6px 0;"></div>
+
+      <!-- TOTAL GRANDE -->
+      <div style="text-align:center;font-size:14px;font-weight:900;margin:6px 0;">
+        <span id="ticketArtics"></span> ARTIC. TOTAL: <span id="ticketTotal"></span>
+      </div>
+
+      <div style="border-top:1px dashed #000;margin:6px 0;"></div>
+
+      <!-- Cambio -->
+      <div id="ticketCambioRow" style="display:flex;justify-content:space-between;
+                                       margin-bottom:4px;display:none;">
+        <span>Cambio entregado:</span>
+        <span id="ticketCambio"></span>
+      </div>
+
+      <!-- Fecha y hora -->
+      <div style="margin-bottom:4px;">
+        <span id="ticketFecha"></span>
+      </div>
+
+      <div style="border-top:1px dashed #000;margin:6px 0;"></div>
+
+      <!-- Pie -->
+      <div style="text-align:center;margin-top:6px;">
+        <div style="font-weight:700;">IVA INCLUIDO</div>
+        <div>GRACIAS POR SU VISITA</div>
+      </div>
+
+    </div><!-- /printArea -->
+  </div>
+</div>

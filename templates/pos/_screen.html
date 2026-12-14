@@ -1,0 +1,191 @@
+<!-- ══════════════════════════════════════════════════════════
+     POS PRINCIPAL
+════════════════════════════════════════════════════════════ -->
+<div id="posScreen" class="hidden">
+<div class="pos-layout">
+
+  <!-- ── Topbar ── -->
+  <header class="topbar">
+    <a class="topbar-logo" href="/" aria-label="Velo POS, inicio">
+      <span class="logo-icon" aria-hidden="true">👗</span>
+      <span>Velo POS</span>
+    </a>
+
+    <div class="user-badge" aria-label="Sesión activa">
+      <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+      <span id="userNombre" class="user-name">Cajero</span>
+      <span id="userRol" class="user-role"></span>
+    </div>
+
+    <nav id="topbarActions" class="topbar-actions" aria-label="Acciones del punto de venta">
+      <button class="tbtn tbtn-summary" type="button" data-action="summary"
+              aria-label="Ver resumen general de todos los cajeros">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+        Resumen general
+      </button>
+      <button class="tbtn tbtn-receipts" type="button" data-action="receipt-history"
+              aria-haspopup="dialog" aria-controls="historialRecibosOverlay">
+        <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6z"/></svg>
+        Reimprimir recibo
+      </button>
+      <button class="tbtn tbtn-receipts" type="button" data-action="presupuesto"
+              aria-haspopup="dialog" aria-controls="presupuestoPosOverlay">
+        <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px"><path d="M6 3h12v18H6z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>
+        Presupuesto
+      </button>
+      <button class="tbtn tbtn-drawer" type="button" data-action="open-drawer"
+              title="Envía una orden USB al cajón. No inicia turno ni registra monto inicial."
+              aria-label="Abrir cajón mediante impresora USB; no inicia turno ni registra monto inicial">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M16 10v4M8 10v4M3 12h18"/></svg>
+        <span class="action-copy"><span>Abrir cajón</span><small>Pulso USB</small></span>
+      </button>
+      <button id="backofficeBtn" class="tbtn tbtn-backoffice hidden" type="button" data-action="backoffice"
+              aria-label="Abrir panel administrativo">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06-1.42 1.42-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V20h-2v-.08a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06-1.42-1.42.06-.06A1.65 1.65 0 0 0 8.6 15a1.65 1.65 0 0 0-1.51-1H7v-2h.09A1.65 1.65 0 0 0 8.6 11a1.65 1.65 0 0 0-.33-1.82l-.06-.06 1.42-1.42.06.06A1.65 1.65 0 0 0 11.51 7a1.65 1.65 0 0 0 1-1.51V5h2v.49A1.65 1.65 0 0 0 16 7a1.65 1.65 0 0 0 1.82-.33l.06-.06 1.42 1.42-.06.06A1.65 1.65 0 0 0 19.4 11a1.65 1.65 0 0 0 1.51 1H21v2h-.09A1.65 1.65 0 0 0 19.4 15z"/></svg>
+        Backoffice
+      </button>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <button class="tbtn tbtn-close-register" type="button" data-action="close-register"
+              aria-label="Revisar y registrar cierre de caja">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        Cerrar caja
+      </button>
+      <button class="tbtn tbtn-logout" type="button" data-action="logout"
+              aria-label="Cerrar sesión de Velo POS" title="Cerrar sesión">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+      </button>
+    </nav>
+  </header>
+
+  <!-- ── Panel productos ── -->
+  <main class="productos-panel">
+
+    <!-- Barra: búsqueda manual + selector tipo venta -->
+    <div class="search-bar">
+      <input class="inp" id="busquedaManual" type="text" placeholder="🔍 Buscar o escanear producto…"
+             onkeydown="onBusquedaKeydown(event)" autocomplete="off">
+      <div class="tipoventa-wrap">
+        <button class="tipoventa-btn detal active" onclick="setTipoVenta('detal',this)">Por prenda</button>
+        <button class="tipoventa-btn mayoreo"      onclick="setTipoVenta('mayoreo',this)">Al por mayor</button>
+      </div>
+    </div>
+
+    <!-- Indicador de modo activo -->
+    <div id="tipoVentaBanner" style="font-size:.72rem;padding:5px 10px;border-radius:6px;
+         background:rgba(79,70,229,.06);border:1px solid rgba(79,70,229,.2);color:#4338ca;display:none;">
+      Modo <strong>Al por mayor</strong> activo — los precios mayoreo se aplican automáticamente al alcanzar la cantidad mínima.
+    </div>
+
+    <!-- Filtros de categoría -->
+    <div class="cats" id="categorias"></div>
+
+    <!-- Grid de productos -->
+    <div class="productos-grid" id="productosGrid">
+      <div style="color:var(--muted);font-size:.85rem;padding:20px;grid-column:1/-1;">Cargando productos…</div>
+    </div>
+
+  </main>
+
+  <!-- ── Panel carrito ── -->
+  <aside class="carrito-panel">
+    <div class="carrito-header">
+      <span>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2.5" style="width:15px;height:15px;vertical-align:middle;margin-right:5px"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+        Pedido
+      </span>
+      <span id="carritoBadge" class="hidden">0</span>
+    </div>
+
+    <div id="carritoEmpty" class="carrito-empty">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="width:40px;height:40px;opacity:.3"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+      <span style="font-size:.82rem;">Escanea o selecciona productos</span>
+      <span style="font-size:.7rem;color:#475569;">Enter confirma el scanner</span>
+    </div>
+    <div class="carrito-items hidden" id="carritoItems"></div>
+
+    <!-- Footer -->
+    <div class="carrito-footer">
+      <div class="total-row">
+        <span class="total-lbl">Subtotal</span>
+        <span style="font-weight:700;" id="subtotalVal">$0</span>
+      </div>
+      <div class="total-row">
+        <span class="total-lbl">Descuento</span>
+        <div style="display:flex;align-items:center;gap:5px;">
+          <span style="color:var(--muted);font-size:.78rem;">$</span>
+          <input type="number" id="descuentoInput" value="0" min="0"
+                 class="inp" style="width:80px;padding:4px 8px;font-size:.82rem;"
+                 oninput="actualizarTotales()">
+        </div>
+      </div>
+      <div class="total-row" style="margin-top:6px;">
+        <span style="font-weight:800;">TOTAL</span>
+        <span class="total-final" id="totalVal">$0</span>
+      </div>
+
+      <div style="display:flex;gap:6px;margin-top:10px;">
+        <button id="tipoPagoContado" class="metodo-btn tipo-pago-btn active" style="flex:1" onclick="setTipoPago('contado',this)">Contado</button>
+        <button id="tipoPagoCredito" class="metodo-btn tipo-pago-btn" style="flex:1" onclick="setTipoPago('credito',this)">A crédito</button>
+      </div>
+
+      <div id="creditoSection" class="hidden" style="margin:10px 0;">
+        <label for="clienteNumero" style="font-size:.68rem;color:var(--muted);text-transform:uppercase;display:block;margin-bottom:4px;">Número asignado al cliente (opcional)</label>
+        <div style="display:flex;gap:6px;margin-bottom:6px;">
+          <input id="clienteNumero" class="inp" type="number" min="1" step="1" inputmode="numeric" placeholder="Número de cliente" oninput="actualizarNumeroClienteCredito()" onkeydown="if(event.key==='Enter'){event.preventDefault();buscarClienteCredito();}" style="flex:1;min-width:0;">
+          <button id="btnBuscarCliente" type="button" class="tbtn" onclick="buscarClienteCredito()">Buscar</button>
+        </div>
+        <div id="clienteBusquedaEstado" role="status" aria-live="polite" style="font-size:.68rem;color:var(--muted);margin:-2px 0 6px;"></div>
+        <p style="font-size:.68rem;color:var(--muted);margin:0 0 6px;">Si es un cliente nuevo, deja el número vacío; el sistema le asignará uno al registrar la venta.</p>
+        <label for="clienteNombre" style="font-size:.68rem;color:var(--muted);text-transform:uppercase;display:block;margin-bottom:4px;">Nombre completo *</label>
+        <input id="clienteNombre" class="inp" maxlength="150" required placeholder="Nombre completo" style="margin-bottom:6px;">
+        <label for="clienteTelefono" style="font-size:.68rem;color:var(--muted);text-transform:uppercase;display:block;margin-bottom:4px;">Teléfono *</label>
+        <input id="clienteTelefono" class="inp" type="tel" inputmode="tel" autocomplete="tel" maxlength="30" required placeholder="Número de teléfono" style="margin-bottom:6px;">
+        <label style="font-size:.68rem;color:var(--muted);display:block;margin-bottom:4px;">Abono inicial (opcional)</label>
+        <input id="abonoInicial" type="number" min="0" step="1000" value="0" class="inp" oninput="actualizarCuotas()">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+          <strong style="font-size:.75rem;">Cuotas</strong>
+          <button type="button" class="tbtn" onclick="agregarCuota()">+ Agregar cuota</button>
+        </div>
+        <div id="cuotasVenta" style="display:flex;flex-direction:column;gap:5px;margin-top:5px;"></div>
+        <div id="cuotasAviso" style="font-size:.68rem;color:var(--muted);margin-top:4px;"></div>
+      </div>
+
+      <!-- Métodos de pago -->
+      <label style="font-size:.68rem;color:var(--muted);text-transform:uppercase;display:block;margin:10px 0 4px;">
+        Método de pago o del abono inicial
+      </label>
+      <div class="metodo-btns" style="margin-top:10px;">
+        <button class="metodo-btn active" onclick="setMetodo('efectivo',this)">
+          <div style="font-size:1rem;margin-bottom:2px;">💵</div>Efectivo
+        </button>
+        <button class="metodo-btn" onclick="setMetodo('tarjeta',this)">
+          <div style="font-size:1rem;margin-bottom:2px;">💳</div>Tarjeta
+        </button>
+        <button class="metodo-btn" onclick="setMetodo('transferencia',this)">
+          <div style="font-size:1rem;margin-bottom:2px;">📱</div>Transfer.
+        </button>
+      </div>
+
+      <!-- Efectivo recibido + cambio -->
+      <div id="efectivoSection" style="margin-bottom:10px;">
+        <label style="font-size:.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;display:block;margin-bottom:4px;">
+          Efectivo recibido
+        </label>
+        <input type="number" id="efectivoRecibido" min="0" step="1000" placeholder="$0"
+               class="inp" style="font-size:.9rem;font-weight:700;padding:8px 10px;"
+               oninput="calcularCambio()">
+        <div id="cambioRow" class="cambio-row hidden">
+          <span id="cambioLabel" style="font-size:.8rem;color:var(--muted);">Cambio</span>
+          <span id="cambioVal" class="cambio-val ok">$0</span>
+        </div>
+      </div>
+
+      <button class="btn-cobrar" id="btnCobrar" onclick="cobrar()" disabled>
+        Cobrar <span style="font-size:.8rem;opacity:.8;">(F2)</span>
+      </button>
+      <button class="btn-limpiar" onclick="limpiarCarrito()">Limpiar pedido</button>
+    </div>
+  </aside>
+
+</div><!-- .pos-layout -->
+</div><!-- #posScreen -->

@@ -1,0 +1,15 @@
+<div id="carteraDrawerOverlay" class="cartera-drawer-overlay" aria-hidden="true"
+     onclick="if(event.target===this) cerrarDrawerCarteraAdmin()">
+  <aside class="cartera-drawer" role="dialog" aria-modal="true"
+         aria-labelledby="carteraDrawerTitle" tabindex="-1">
+    <header class="cartera-drawer-header">
+      <div class="cartera-drawer-heading">
+        <h2 id="carteraDrawerTitle" class="cartera-drawer-title">Cuenta de cartera</h2>
+        <div id="carteraDrawerMeta" class="cartera-drawer-meta"></div>
+      </div>
+      <button class="cartera-drawer-close" type="button" aria-label="Cerrar detalle de cartera"
+              onclick="cerrarDrawerCarteraAdmin()">✕</button>
+    </header>
+    <div id="carteraDrawerContent" class="cartera-drawer-content"></div>
+  </aside>
+</div>

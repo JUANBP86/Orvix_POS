@@ -1,0 +1,57 @@
+<div id="carteraAbonoOverlay" class="overlay hidden" role="dialog" aria-modal="true"
+     aria-labelledby="carteraAbonoTitulo"
+     onclick="if(event.target===this) cerrarModalAbonoCarteraAdmin()">
+  <section class="modal cartera-abono-modal">
+    <header class="modal-header">
+      <div>
+        <span id="carteraAbonoTitulo" class="modal-title">Registrar abono</span>
+        <div id="carteraAbonoCliente" class="cartera-abono-client"></div>
+        <div id="carteraAbonoContexto" class="cartera-abono-context"></div>
+      </div>
+      <button class="btn-close" type="button" aria-label="Cerrar formulario de abono"
+              onclick="cerrarModalAbonoCarteraAdmin()">✕</button>
+    </header>
+    <div class="cartera-abono-balance">
+      <span>Saldo pendiente</span>
+      <strong id="carteraAbonoSaldo">$0</strong>
+    </div>
+    <form id="carteraAbonoForm" class="cartera-abono-form" novalidate
+          onsubmit="registrarAbonoAdmin(event)">
+      <div class="form-group">
+        <label class="form-label" for="carteraAbonoMonto">Monto</label>
+        <div class="cartera-abono-amount-row">
+          <input id="carteraAbonoMonto" class="inp" type="number" min="0.01"
+                 step="0.01" inputmode="decimal" placeholder="0.00" required>
+          <button class="btn btn-ghost btn-sm" type="button"
+                  onclick="llenarSaldoPendienteAbonoAdmin()">Usar saldo pendiente</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="carteraAbonoMetodo">Método</label>
+        <select id="carteraAbonoMetodo" class="inp" required
+                onchange="actualizarNombreComprobanteAbonoAdmin()">
+          <option value="efectivo">Efectivo</option>
+          <option value="transferencia">Transferencia</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <span class="form-label">Comprobante (opcional)</span>
+        <div class="cartera-abono-file-row">
+          <button class="btn btn-ghost btn-sm" type="button"
+                  onclick="document.getElementById('carteraAbonoComprobante').click()">Adjuntar comprobante</button>
+          <input id="carteraAbonoComprobante" class="cartera-abono-file-input" type="file"
+                 accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
+                 aria-label="Adjuntar comprobante"
+                 onchange="actualizarNombreComprobanteAbonoAdmin()">
+          <span id="carteraAbonoArchivoNombre" class="cartera-abono-file-name" aria-live="polite">Soporte opcional</span>
+        </div>
+      </div>
+      <div id="carteraAbonoError" class="cartera-abono-error" role="alert" aria-live="polite"></div>
+      <footer class="cartera-abono-actions">
+        <button class="btn btn-ghost" type="button"
+                onclick="cerrarModalAbonoCarteraAdmin()">Cancelar</button>
+        <button id="carteraAbonoConfirmar" class="btn btn-primary" type="submit">Confirmar abono</button>
+      </footer>
+    </form>
+  </section>
+</div>

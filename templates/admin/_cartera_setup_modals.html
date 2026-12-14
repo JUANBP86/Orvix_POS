@@ -1,0 +1,67 @@
+<!-- ════════════════════════════════════════════════════════
+     MODALES
+════════════════════════════════════════════════════════ -->
+
+<!-- Saldo de cartera anterior -->
+<div id="modalSaldoCarteraOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalSaldoCarteraTitulo" onclick="if(event.target===this) cerrarModalCarteraAdmin('modalSaldoCarteraOverlay')">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title" id="modalSaldoCarteraTitulo">Registrar saldo inicial</span>
+      <button class="btn-close" type="button" aria-label="Cerrar formulario de saldo" onclick="cerrarModalCarteraAdmin('modalSaldoCarteraOverlay')">✕</button>
+    </div>
+    <form id="formCarteraAnteriorAdmin" class="cartera-modal-form" onsubmit="registrarCarteraAnteriorAdmin(event)">
+      <div class="cartera-entry-grid">
+        <label class="form-group">
+          <span class="form-label">Nombre del cliente *</span>
+          <input id="carteraNombreAdmin" class="inp" maxlength="150" autocomplete="name" required>
+        </label>
+        <label class="form-group">
+          <span class="form-label">Número de cliente (opcional)</span>
+          <input id="carteraNumeroAdmin" class="inp" type="number" min="1" step="1" inputmode="numeric">
+          <small style="color:var(--muted);">Déjalo vacío para crear el cliente y asignarle un número nuevo.</small>
+        </label>
+        <label class="form-group">
+          <span class="form-label">Saldo pendiente *</span>
+          <input id="carteraSaldoAdmin" type="number" min="0.01" step="0.01" class="inp" required>
+        </label>
+        <label class="form-group">
+          <span class="form-label">Fecha de vencimiento *</span>
+          <input id="carteraVencimientoAdmin" type="date" class="inp" required>
+        </label>
+        <label class="form-group cartera-modal-full">
+          <span class="form-label">Detalle (opcional)</span>
+          <input id="carteraDescripcionAdmin" class="inp" maxlength="500">
+        </label>
+      </div>
+      <div class="cartera-modal-actions">
+        <button class="btn btn-ghost" type="button" onclick="cerrarModalCarteraAdmin('modalSaldoCarteraOverlay')">Cancelar</button>
+        <button class="btn btn-primary" type="submit">Guardar saldo inicial</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Importar cartera -->
+<div id="modalImportarCarteraOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalImportarCarteraTitulo" onclick="if(event.target===this) cerrarModalCarteraAdmin('modalImportarCarteraOverlay')">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title" id="modalImportarCarteraTitulo">Importar cartera anterior</span>
+      <button class="btn-close" type="button" aria-label="Cerrar importación" onclick="cerrarModalCarteraAdmin('modalImportarCarteraOverlay')">✕</button>
+    </div>
+    <form id="formImportarCarteraAdmin" class="cartera-modal-form" onsubmit="importarCarteraAdmin(event)">
+      <label class="form-group">
+        <span class="form-label">Archivo CSV o Excel (.xlsx) *</span>
+        <input id="carteraArchivoAdmin" class="inp" type="file" accept=".csv,.xlsx" required>
+      </label>
+      <p class="cartera-import-help">
+        Columnas: nombre, saldo_pendiente y fecha_vencimiento (opcional). Puede incluir numero_cliente para asociar un cliente existente.
+        Si no se indica número, se asigna uno al crear el cliente. Si falta el vencimiento, se asignan 30 días desde la importación.
+      </p>
+      <div class="cartera-modal-actions">
+        <button class="btn btn-ghost" type="button" onclick="descargarPlantillaCarteraAdmin()">Descargar plantilla CSV</button>
+        <button class="btn btn-primary" type="submit">Importar archivo</button>
+      </div>
+      <div id="carteraImportResultado" role="status" aria-live="polite"></div>
+    </form>
+  </div>
+</div>

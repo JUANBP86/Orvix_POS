@@ -1,0 +1,10 @@
+<!-- Modal Detalle Venta -->
+<div id="modalVentaOverlay" class="overlay hidden" onclick="if(event.target===this) this.classList.add('hidden')">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title" id="modalVentaTitulo">Detalle de venta</span>
+      <button class="btn-close" onclick="document.getElementById('modalVentaOverlay').classList.add('hidden')">✕</button>
+    </div>
+    <div id="modalVentaContenido"></div>
+  </div>
+</div>

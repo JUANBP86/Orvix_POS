@@ -1,0 +1,38 @@
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: HISTORIAL DE RECIBOS
+════════════════════════════════════════════════════════════ -->
+<div id="historialRecibosOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="historialRecibosTitulo" onclick="if(event.target===this) cerrarHistorialRecibos()">
+  <div class="modal-box receipt-history-box">
+    <div class="modal-header">
+      <span class="modal-title" id="historialRecibosTitulo">🧾 Historial de recibos</span>
+      <button class="btn-close" type="button" aria-label="Cerrar historial de recibos" onclick="cerrarHistorialRecibos()">✕</button>
+    </div>
+    <form class="receipt-history-filters" onsubmit="buscarHistorialRecibos(event,1)">
+      <label for="reciboDesde">Desde
+        <input id="reciboDesde" class="inp" type="date" required>
+      </label>
+      <label for="reciboHasta">Hasta
+        <input id="reciboHasta" class="inp" type="date" required>
+      </label>
+      <label for="reciboBuscarNumero">N.º de venta
+        <input id="reciboBuscarNumero" class="inp" type="search" inputmode="numeric" pattern="[0-9]*" placeholder="Opcional">
+      </label>
+      <button class="btn-cobrar" type="submit" style="padding:9px 12px;">Buscar</button>
+    </form>
+    <p class="receipt-history-status">Los cajeros ven sus propias ventas; administración puede consultar todas. Las ventas anuladas no aparecen.</p>
+    <div id="reciboHistorialEstado" class="receipt-history-status" role="status" aria-live="polite"></div>
+    <div class="receipt-history-table-wrap">
+      <table class="receipt-history-table">
+        <thead><tr><th>Venta</th><th>Fecha</th><th>Cajero</th><th>Tipo</th><th>Total</th><th>Acción</th></tr></thead>
+        <tbody id="reciboHistorialFilas"></tbody>
+      </table>
+    </div>
+    <div class="receipt-history-tools">
+      <span id="reciboHistorialPagina" class="receipt-history-status"></span>
+      <div>
+        <button id="reciboHistorialAnterior" class="btn-limpiar" type="button" style="width:auto;margin:0;padding:7px 10px;" onclick="cambiarPaginaRecibos(-1)">← Anterior</button>
+        <button id="reciboHistorialSiguiente" class="btn-limpiar" type="button" style="width:auto;margin:0;padding:7px 10px;" onclick="cambiarPaginaRecibos(1)">Siguiente →</button>
+      </div>
+    </div>
+  </div>
+</div>

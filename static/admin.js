@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════
-// admin.js — Backoffice Bonita POS
+// admin.js — Backoffice Velo POS
 // ═══════════════════════════════════════════════════════════════
 
 const API = window.location.origin + "/api/pos";
@@ -17,6 +17,11 @@ let _carteraCuentaEditar = null;
 let _carteraCuentaSeguimiento = null;
 let _carteraVistaActual = "resumen";
 let _carteraModalOrigen = null;
+let _carteraDrawerCuentaId = null;
+let _carteraDrawerTrigger = null;
+let _carteraAbonoCuentaId = null;
+let _carteraAbonoSaldo = null;
+let _carteraAbonoTrigger = null;
 
 // ── Init ─────────────────────────────────────────────────────
 window.addEventListener("DOMContentLoaded", () => {
@@ -114,6 +119,7 @@ function showPage(page) {
         dashboard:  renderDashboard,
         inventario: renderInventario,
         ventas:     renderVentas,
+        presupuestos: renderPresupuestos,
         reportes:   renderReportes,
         cartera:    renderCartera,
         clientes:   renderClientes,
@@ -132,13 +138,15 @@ async function renderDashboard() {
     main.innerHTML = spinner("Cargando dashboard…");
 
     try {
-        const [resumenR, prodR] = await Promise.all([
+        const [resumenR, prodR, resumenProductosR] = await Promise.all([
             api("GET", "/ventas/hoy"),
             api("GET", "/productos?activo=1"),
+            api("GET", "/productos/resumen"),
         ]);
         const { resumen, ultimas, top_productos } = resumenR;
         const prods = prodR;
         const bajoStock = prods.filter(p => p.stock_actual <= p.stock_minimo);
+        const categoriasDashboard = resumenProductosR.categorias || [];
 
         // Calcular margen estimado del día desde top productos
         main.innerHTML = `
@@ -189,6 +197,31 @@ async function renderDashboard() {
             <div class="kpi-val">${bajoStock.length}</div>
             <div class="kpi-lbl">Bajo stock</div>
           </div>
+          <div class="kpi-card accent">
+            <div class="kpi-icon">📦</div>
+            <div class="kpi-val">${resumenProductosR.resumen.total}</div>
+            <div class="kpi-lbl">Total productos</div>
+          </div>
+        </div>
+
+        <div class="chart-wrap" style="margin-bottom:14px;">
+          <div class="chart-title">📦 Productos por categoría · Total general</div>
+          ${categoriasDashboard.length ? `
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;">
+            ${categoriasDashboard.map(c => {
+              const cantidad = Number(c.total);
+              const maximo = Math.max(1, ...categoriasDashboard.map(x => Number(x.total)));
+              return `
+              <div style="border:1px solid var(--border);border-radius:8px;padding:9px;">
+                <div style="display:flex;justify-content:space-between;gap:8px;font-size:.76rem;">
+                  <strong>${esc(c.categoria)}</strong><span>${cantidad}</span>
+                </div>
+                <div style="height:5px;background:var(--border);border-radius:3px;margin-top:7px;">
+                  <div style="width:${Math.round(cantidad/maximo*100)}%;height:100%;border-radius:3px;background:var(--accent);"></div>
+                </div>
+              </div>`;
+            }).join("")}
+          </div>` : emptyState("Sin categorías")}
         </div>
 
         <!-- Fila: Top productos + Últimas ventas -->
@@ -253,7 +286,7 @@ async function renderDashboard() {
           </div>
           <table>
             <thead><tr>
-              <th>Producto</th><th>Categoría</th><th>Talla / Color</th>
+              <th>Producto</th><th>Categoría</th>
               <th>Stock actual</th><th>Mínimo</th>
             </tr></thead>
             <tbody>
@@ -261,7 +294,6 @@ async function renderDashboard() {
               <tr class="low-stock">
                 <td><strong>${p.nombre}</strong></td>
                 <td><span class="badge badge-gray">${p.categoria || '—'}</span></td>
-                <td style="color:var(--muted);">${p.talla || '—'}${p.color ? ' / ' + p.color : ''}</td>
                 <td><span class="badge ${p.stock_actual === 0 ? 'badge-red' : 'badge-yellow'}">${p.stock_actual} ${p.unidad}</span></td>
                 <td style="color:var(--muted);">${p.stock_minimo}</td>
               </tr>`).join("")}
@@ -289,6 +321,8 @@ async function renderReportes(desde, hasta) {
         const data = await api("GET", `/reportes?desde=${desde}&hasta=${hasta}`);
         const r = data.resumen;
         const tendenciaMax = Math.max(...data.tendencia.map(d => Number(d.total)), 1);
+        const utilidadLabel = data.utilidad == null ? "Pendiente" : `$${fmt(data.utilidad)}`;
+        const margenLabel = data.margen == null ? "Pendiente" : `${fmtMoney(data.margen)}%`;
 
         main.innerHTML = `
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
@@ -322,10 +356,13 @@ async function renderReportes(desde, hasta) {
           <div class="kpi-card"><div class="kpi-val">$${fmt(data.ticket_promedio)}</div><div class="kpi-lbl">Ticket promedio</div></div>
           <div class="kpi-card"><div class="kpi-val">${data.unidades}</div><div class="kpi-lbl">Unidades vendidas</div></div>
           <div class="kpi-card yellow"><div class="kpi-val">$${fmt(r.descuentos)}</div><div class="kpi-lbl">Descuentos</div></div>
-          <div class="kpi-card green"><div class="kpi-val">$${fmt(data.utilidad)}</div><div class="kpi-lbl">Utilidad estimada</div></div>
-          <div class="kpi-card"><div class="kpi-val">${fmtMoney(data.margen)}%</div><div class="kpi-lbl">Margen estimado</div></div>
+          <div class="kpi-card green"><div class="kpi-val">${utilidadLabel}</div><div class="kpi-lbl">Utilidad FIFO</div></div>
+          <div class="kpi-card"><div class="kpi-val">${margenLabel}</div><div class="kpi-lbl">Margen FIFO</div></div>
           <div class="kpi-card"><div class="kpi-val">$${fmt(r.credito)}</div><div class="kpi-lbl">Ventas a crédito</div></div>
         </div>
+        ${data.lineas_sin_costo ? `<p role="status" style="color:var(--warning);font-size:.78rem;">
+          ${data.lineas_sin_costo} línea(s) de venta no tienen costo FIFO registrado. La utilidad se muestra como pendiente y las ventas históricas no se recalculan.
+        </p>` : ""}
 
         <div style="display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,.8fr);gap:14px;">
           <div class="chart-wrap">
@@ -359,16 +396,16 @@ async function renderReportes(desde, hasta) {
             [esc(c.cajero), c.transacciones, c.unidades, `$${fmt(c.total)}`
           ]))}
           ${tablaReporte("Por categoría", ["Categoría","Ventas","Unidades","Total","Utilidad"], data.categorias.map(c =>
-            [esc(c.categoria), c.ventas, c.unidades, `$${fmt(c.total)}`, `$${fmt(c.utilidad)}`
+            [esc(c.categoria), c.ventas, c.unidades, `$${fmt(c.total)}`, c.utilidad == null ? "Pendiente" : `$${fmt(c.utilidad)}`
           ]))}
         </div>
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
-          ${tablaReporte("🏆 Más vendidos", ["Producto","Talla","Color","Unidades","Total","Utilidad"], data.mas_vendidos.map(p =>
-            [esc(p.nombre), esc(p.talla || "—"), esc(p.color || "—"), p.unidades, `$${fmt(p.total)}`, `$${fmt(p.utilidad)}`
+          ${tablaReporte("🏆 Más vendidos", ["Producto","Referencia","Unidades","Total","Utilidad"], data.mas_vendidos.map(p =>
+            [esc(p.nombre), esc(p.referencia || "—"), p.unidades, `$${fmt(p.total)}`, p.utilidad == null ? "Pendiente" : `$${fmt(p.utilidad)}`
           ]))}
-          ${tablaReporte("📉 Menos vendidos", ["Producto","Talla","Color","Unidades","Total"], data.menos_vendidos.map(p =>
-            [esc(p.nombre), esc(p.talla || "—"), esc(p.color || "—"), p.unidades, `$${fmt(p.total)}`
+          ${tablaReporte("📉 Menos vendidos", ["Producto","Referencia","Unidades","Total"], data.menos_vendidos.map(p =>
+            [esc(p.nombre), esc(p.referencia || "—"), p.unidades, `$${fmt(p.total)}`
           ]))}
         </div>`;
     } catch (e) {
@@ -467,6 +504,8 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
                                document.getElementById('invCatFiltro').value, this.checked)">
               Solo activos
             </label>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="abrirGestionBodegas()">🏬 Bodegas</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="abrirImportacionProductos()">↑ Importar CSV/XLSX</button>
             <button class="btn btn-success btn-sm" onclick="abrirModalProducto()">+ Nuevo producto</button>
           </div>
 
@@ -474,9 +513,8 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
           <table>
             <thead><tr>
               <th>Código</th><th>Nombre</th><th>Categoría</th>
-              <th>Talla</th><th>Color</th>
               <th>P. Detal</th><th>P. Mayoreo</th><th>Mín. May.</th>
-              <th>Costo</th><th>Stock</th><th>Estado</th><th>Acciones</th>
+              <th>Costo (CNY)</th><th>Stock</th><th>Estado</th><th>Acciones</th>
             </tr></thead>
             <tbody>
               ${_productos.length ? _productos.map(p => `
@@ -485,12 +523,11 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
                 <td><strong>${p.nombre}</strong>
                     ${p.referencia ? `<div style="font-size:.65rem;color:var(--muted);">${p.referencia}</div>` : ''}</td>
                 <td><span class="badge badge-gray">${p.categoria || '—'}</span></td>
-                <td>${p.talla || '—'}</td>
-                <td>${p.color || '—'}</td>
                 <td style="font-weight:700;color:var(--success);">$${fmt(p.precio_detal)}</td>
                 <td style="color:var(--warning);">$${fmt(p.precio_mayoreo)}</td>
                 <td style="color:var(--muted);">×${p.cantidad_minima_mayoreo}</td>
-                <td style="color:var(--muted);">$${fmt(p.costo)}</td>
+                <td style="color:var(--muted);">¥${fmt(p.costo)}
+                    <div style="font-size:.65rem;">${p.tasa_cambio_cop ? `1 CNY = $${fmt(p.tasa_cambio_cop)} COP` : "Sin tasa"}</div></td>
                 <td>
                   <span class="badge ${p.stock_actual === 0 ? 'badge-red' : p.stock_actual <= p.stock_minimo ? 'badge-yellow' : 'badge-green'}">
                     ${p.stock_actual} ${p.unidad}
@@ -509,7 +546,7 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
                     </button>
                   </div>
                 </td>
-              </tr>`).join("") : `<tr><td colspan="12" style="text-align:center;padding:24px;color:var(--muted);">Sin productos</td></tr>`}
+              </tr>`).join("") : `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--muted);">Sin productos</td></tr>`}
             </tbody>
           </table>
           </div>
@@ -550,17 +587,20 @@ function abrirModalProducto(id = null) {
         document.getElementById("prodNombre").value       = prod.nombre;
         document.getElementById("prodCategoria").value    = prod.categoria    || "";
         document.getElementById("prodUnidad").value       = prod.unidad       || "und";
-        document.getElementById("prodTalla").value        = prod.talla        || "";
-        document.getElementById("prodColor").value        = prod.color        || "";
         document.getElementById("prodPrecioDetal").value  = prod.precio_detal;
         document.getElementById("prodPrecioMayoreo").value = prod.precio_mayoreo;
         document.getElementById("prodCantMinMay").value   = prod.cantidad_minima_mayoreo;
         document.getElementById("prodCosto").value        = prod.costo;
+        document.getElementById("prodTasaCambio").value   = prod.tasa_cambio_cop || "";
         document.getElementById("prodStock").value        = prod.stock_actual;
+        document.getElementById("prodStock").readOnly     = true;
+        document.getElementById("prodStockLabel").textContent = "Stock actual (solo movimientos)";
         document.getElementById("prodStockMin").value     = prod.stock_minimo;
         document.getElementById("prodDescripcion").value  = prod.descripcion  || "";
     } else {
         titulo.textContent = "Nuevo producto";
+        document.getElementById("prodStock").readOnly = false;
+        document.getElementById("prodStockLabel").textContent = "Stock inicial";
     }
     overlay.classList.remove("hidden");
     document.getElementById("prodCodigo").focus();
@@ -582,13 +622,11 @@ async function guardarProducto(e) {
         nombre:                  document.getElementById("prodNombre").value.trim(),
         categoria:               document.getElementById("prodCategoria").value.trim() || null,
         unidad:                  document.getElementById("prodUnidad").value.trim() || "und",
-        talla:                   document.getElementById("prodTalla").value.trim() || null,
-        color:                   document.getElementById("prodColor").value.trim() || null,
         precio_detal:            parseFloat(document.getElementById("prodPrecioDetal").value),
         precio_mayoreo:          parseFloat(document.getElementById("prodPrecioMayoreo").value || document.getElementById("prodPrecioDetal").value),
         cantidad_minima_mayoreo: parseInt(document.getElementById("prodCantMinMay").value) || 6,
         costo:                   parseFloat(document.getElementById("prodCosto").value || 0),
-        stock_actual:            parseInt(document.getElementById("prodStock").value) || 0,
+        tasa_cambio_cop:         parseFloat(document.getElementById("prodTasaCambio").value || 0),
         stock_minimo:            parseInt(document.getElementById("prodStockMin").value) || 2,
         descripcion:             document.getElementById("prodDescripcion").value.trim() || null,
     };
@@ -598,6 +636,7 @@ async function guardarProducto(e) {
             await api("PUT", `/productos/${id}`, payload);
             toast("Producto actualizado", "success");
         } else {
+            payload.stock_actual = parseInt(document.getElementById("prodStock").value) || 0;
             await api("POST", "/productos", payload);
             toast("Producto creado", "success");
         }
@@ -608,6 +647,184 @@ async function guardarProducto(e) {
     } finally {
         btn.disabled = false; btn.textContent = "Guardar";
     }
+}
+
+async function abrirGestionBodegas() {
+    document.getElementById("modalBodegasOverlay").classList.remove("hidden");
+    await cargarBodegasAdmin();
+}
+
+function cerrarGestionBodegas() {
+    document.getElementById("modalBodegasOverlay").classList.add("hidden");
+}
+
+async function cargarBodegasAdmin() {
+    try {
+        const data = await api("GET", "/bodegas");
+        document.getElementById("bodegasResumen").innerHTML = data.bodegas.map(b => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--border);border-radius:8px;padding:9px;">
+            <div><strong>${esc(b.nombre)}</strong><br><span style="font-size:.72rem;color:var(--muted);">${esc(b.codigo)} · ${b.principal ? "Bodega principal" : "Bodega"} · ${b.activa ? "Activa" : "Inactiva"}</span></div>
+            <span class="badge ${b.unidades > 0 ? "badge-green" : "badge-gray"}">${b.unidades} unidades</span>
+          </div>`).join("") || `<p style="color:var(--muted);">No hay bodegas</p>`;
+        const opcionesBodegas = data.bodegas.map(b =>
+            `<option value="${Number(b.id)}">${esc(b.nombre)}${b.principal ? " · Principal" : ""}</option>`
+        ).join("");
+        document.getElementById("movInventarioOrigen").innerHTML = opcionesBodegas;
+        document.getElementById("movInventarioDestino").innerHTML = opcionesBodegas;
+        const productos = await api("GET", "/productos?activo=1");
+        document.getElementById("movInventarioProducto").innerHTML = productos.map(p =>
+            `<option value="${Number(p.id)}">${esc(p.nombre)} · ${esc(p.codigo_barras)}</option>`
+        ).join("");
+        ajustarCamposMovimientoInventario();
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+function ajustarCamposMovimientoInventario() {
+    const tipo = document.getElementById("movInventarioTipo").value;
+    document.getElementById("movOrigenGrupo").classList.toggle("hidden", tipo === "entrada" || tipo === "ajuste");
+    document.getElementById("movDestinoGrupo").classList.toggle("hidden", tipo === "salida");
+    const costos = tipo === "entrada" || tipo === "ajuste";
+    document.getElementById("movCostoGrupo").classList.toggle("hidden", !costos);
+    document.getElementById("movCostoCny").required = tipo === "entrada";
+    document.getElementById("movTasaCambio").required = tipo === "entrada";
+    document.getElementById("movInventarioCantidad").min = tipo === "ajuste" ? "0" : "1";
+}
+
+async function registrarMovimientoInventarioAdmin() {
+    const tipo = document.getElementById("movInventarioTipo").value;
+    const producto_id = Number(document.getElementById("movInventarioProducto").value);
+    const origen = document.getElementById("movInventarioOrigen").value;
+    const destino = document.getElementById("movInventarioDestino").value;
+    const cantidad = Number(document.getElementById("movInventarioCantidad").value);
+    if (!producto_id || !Number.isFinite(cantidad) || cantidad < 0 || (tipo !== "ajuste" && cantidad === 0)) {
+        toast("Selecciona producto y cantidad válida", "error");
+        return;
+    }
+    const body = { tipo, producto_id, cantidad };
+    if (tipo !== "entrada") body.bodega_origen_id = Number(origen);
+    if (tipo !== "salida") body.bodega_destino_id = Number(destino);
+    const costoCny = document.getElementById("movCostoCny").value;
+    const tasaCambio = document.getElementById("movTasaCambio").value;
+    if (costoCny !== "") body.costo_cny = Number(costoCny);
+    if (tasaCambio !== "") body.tasa_cambio_cop = Number(tasaCambio);
+    try {
+        await api("POST", "/inventario/movimientos", body);
+        toast("Movimiento registrado", "success");
+        await cargarBodegasAdmin();
+        await renderInventario();
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+async function crearBodegaAdmin() {
+    const codigo = document.getElementById("bodegaCodigo").value.trim();
+    const nombre = document.getElementById("bodegaNombre").value.trim();
+    const principal = document.getElementById("bodegaPrincipal").value === "true";
+    if (!codigo || !nombre) {
+        toast("Código y nombre son obligatorios", "error");
+        return;
+    }
+    try {
+        await api("POST", "/bodegas", { codigo, nombre, principal });
+        toast("Bodega creada", "success");
+        document.getElementById("bodegaCodigo").value = "";
+        document.getElementById("bodegaNombre").value = "";
+        document.getElementById("bodegaPrincipal").value = "false";
+        await cargarBodegasAdmin();
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+function abrirImportacionProductos() {
+    document.getElementById("productosArchivoImportar").value = "";
+    document.getElementById("productosImportacionResumen").textContent = "";
+    document.getElementById("productosImportacionErrores").innerHTML = "";
+    document.getElementById("btnConfirmarImportacionProductos").disabled = true;
+    document.getElementById("modalImportarProductosOverlay").classList.remove("hidden");
+}
+
+function cerrarImportacionProductos() {
+    document.getElementById("modalImportarProductosOverlay").classList.add("hidden");
+}
+
+async function previsualizarImportacionProductos() {
+    const archivo = document.getElementById("productosArchivoImportar").files[0];
+    if (!archivo) {
+        toast("Selecciona un archivo CSV o XLSX", "error");
+        return;
+    }
+    const form = new FormData();
+    form.append("archivo", archivo);
+    const resumen = document.getElementById("productosImportacionResumen");
+    const errores = document.getElementById("productosImportacionErrores");
+    resumen.textContent = "Validando archivo…";
+    errores.innerHTML = "";
+    try {
+        const r = await fetch(`${API}/productos/importar/previsualizar`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${_token}` },
+            body: form,
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "No se pudo validar el archivo");
+        resumen.textContent = `${data.total_validas} fila(s) válidas · ${data.total_errores} error(es)`;
+        errores.innerHTML = data.errores.length
+            ? `<div style="display:grid;gap:5px;">${data.errores.map(e =>
+                `<div style="padding:6px;border:1px solid #fecaca;border-radius:6px;color:#b91c1c;">${esc(e.error)}</div>`
+            ).join("")}</div>`
+            : `<div style="padding:6px;border:1px solid rgba(21,128,61,.25);border-radius:6px;color:#166534;">No se encontraron errores.</div>`;
+        document.getElementById("btnConfirmarImportacionProductos").disabled = data.total_validas === 0;
+    } catch (e) {
+        resumen.textContent = e.message;
+        document.getElementById("btnConfirmarImportacionProductos").disabled = true;
+    }
+}
+
+async function confirmarImportacionProductos() {
+    const archivo = document.getElementById("productosArchivoImportar").files[0];
+    if (!archivo) return;
+    const form = new FormData();
+    form.append("archivo", archivo);
+    const resumen = document.getElementById("productosImportacionResumen");
+    const btn = document.getElementById("btnConfirmarImportacionProductos");
+    btn.disabled = true;
+    resumen.textContent = "Importando productos…";
+    try {
+        const r = await fetch(`${API}/productos/importar`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${_token}` },
+            body: form,
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "No se pudo importar");
+        resumen.textContent = `${data.insertados} producto(s) importado(s) · ${data.errores.length} omitido(s)`;
+        document.getElementById("productosImportacionErrores").innerHTML = data.errores.length
+            ? data.errores.map(e =>
+                `<div style="margin-top:5px;padding:6px;border:1px solid #fecaca;border-radius:6px;color:#b91c1c;">${esc(e.error)}</div>`
+            ).join("")
+            : "";
+        toast(data.message, "success");
+        await renderInventario();
+    } catch (e) {
+        resumen.textContent = e.message;
+        toast(e.message, "error");
+    }
+}
+
+function descargarPlantillaProductos() {
+    const cabeceras = "codigo_barras,nombre,referencia,categoria,descripcion,precio_detal,precio_mayoreo,cantidad_minima_mayoreo,costo,tasa_cambio_cop,stock_inicial,stock_minimo,unidad\n";
+    const ejemplo = "7700009000010,Camiseta ejemplo,CAM-EJE-001,Camisetas,Producto de prueba,25000,18000,6,25.50,580,20,2,und\n";
+    const blob = new Blob([cabeceras + ejemplo], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const enlace = document.createElement("a");
+    enlace.href = url;
+    enlace.download = "plantilla_productos.csv";
+    enlace.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function toggleProducto(id, activo) {
@@ -725,7 +942,7 @@ async function verDetalleVenta(id) {
           <span>👤 ${venta.cajero_nombre}</span>
           <span>🏷️ ${venta.tipo_venta === 'mayoreo' ? 'Al por mayor' : 'Por prenda'}</span>
           <span>💳 ${venta.tipo_pago === 'credito' ? 'A crédito' : `Contado · ${venta.metodo_pago}`}</span>
-          ${venta.cliente_nombre ? `<span>👤 ${esc(venta.cliente_nombre)} · ${esc(venta.cliente_documento)}</span>` : ''}
+          ${venta.cliente_nombre ? `<span>👤 ${esc(venta.cliente_nombre)} · Cliente #${Number(venta.cliente_numero)}</span>` : ''}
           ${venta.tipo_pago === 'credito' ? `<span>Saldo pendiente: $${fmt(venta.saldo_pendiente)}</span>` : ''}
           ${venta.anulada ? '<span style="color:var(--danger);font-weight:700;">❌ ANULADA</span>' : ''}
         </div>
@@ -783,6 +1000,414 @@ async function anularVenta(id) {
         await api("PUT", `/venta/${id}/anular`);
         toast(`Venta #${id} anulada y stock revertido`, "warning");
         renderVentas();
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PRESUPUESTOS
+// ═══════════════════════════════════════════════════════════════
+
+let _presupuestoProductos = [];
+let _presupuestoClientes = [];
+
+async function renderPresupuestos() {
+    const main = document.getElementById("mainContent");
+    main.innerHTML = spinner("Cargando presupuestos…");
+    try {
+        await cargarCatPresupuestos();
+        const data = await api("GET", "/presupuestos?per_page=100");
+        pintarPresupuestos(data);
+    } catch (e) {
+        main.innerHTML = errorState(e.message);
+    }
+}
+
+async function cargarCatPresupuestos() {
+    const [productos, clientes] = await Promise.all([
+        api("GET", "/productos?activo=1"),
+        api("GET", "/clientes"),
+    ]);
+    _presupuestoProductos = productos.productos || productos || [];
+    _presupuestoClientes = clientes.clientes || clientes || [];
+}
+
+async function buscarPresupuestos() {
+    const estado = document.getElementById("presupuestoFiltroEstado")?.value || "";
+    const buscar = document.getElementById("presupuestoBuscar")?.value.trim() || "";
+    const params = new URLSearchParams({ per_page: "100" });
+    if (estado) params.set("estado", estado);
+    if (buscar) params.set("buscar", buscar);
+    try {
+        const data = await api("GET", `/presupuestos?${params}`);
+        pintarPresupuestos(data);
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+function pintarPresupuestos(data) {
+    const main = document.getElementById("mainContent");
+    const rows = (data.presupuestos || []).map(p => {
+        const estadoClase = {
+            borrador: "badge-blue",
+            aprobado: "badge-green",
+            rechazado: "badge-red",
+            vencido: "badge-yellow",
+            convertido: "badge-green",
+            anulado: "badge-red",
+        }[p.estado] || "badge-blue";
+        const puedeEditar = p.estado === "borrador";
+        const puedeAprobar = p.estado === "borrador";
+        const puedeConvertir = p.estado === "aprobado";
+        return `<tr>
+          <td style="font-weight:750;">${esc(p.numero)}</td>
+          <td>${esc(p.cliente_nombre || "Sin identificar")}</td>
+          <td>${p.creado_en ? esc(String(p.creado_en).replace("T"," ").slice(0,16)) : "—"}</td>
+          <td>${p.vigencia_hasta ? esc(p.vigencia_hasta) : "Sin límite"}</td>
+          <td style="text-align:right;font-variant-numeric:tabular-nums;font-weight:750;">$${fmt(p.total)}</td>
+          <td><span class="badge ${estadoClase}">${esc(p.estado)}</span></td>
+          <td>
+            <div class="td-actions">
+              <button class="btn btn-ghost btn-sm" type="button" aria-label="Ver cotización PDF" onclick="abrirCotizacionPresupuestoAdmin(${Number(p.id)})">Cotización</button>
+              <button class="btn btn-ghost btn-sm" type="button" onclick="abrirDetallePresupuesto(${Number(p.id)})">Ver</button>
+              ${puedeEditar ? `<button class="btn btn-ghost btn-sm" type="button" onclick="abrirModalPresupuesto(${Number(p.id)})">Editar</button>` : ""}
+              ${puedeAprobar ? `<button class="btn btn-primary btn-sm" type="button" onclick="cambiarEstadoPresupuesto(${Number(p.id)},'aprobado')">Aprobar</button>` : ""}
+              ${puedeConvertir ? `<button class="btn btn-primary btn-sm" type="button" onclick="abrirConvertirPresupuesto(${Number(p.id)},${Number(p.total)})">Convertir</button>` : ""}
+              ${p.estado === "borrador" ? `<button class="btn btn-ghost btn-sm" type="button" onclick="cambiarEstadoPresupuesto(${Number(p.id)},'rechazado')">Rechazar</button>` : ""}
+            </div>
+          </td>
+        </tr>`;
+    }).join("");
+
+    main.innerHTML = `
+      <div>
+        <div class="page-title">🧾 Presupuestos</div>
+        <div class="page-subtitle">Cotizaciones, vigencia y conversión a venta</div>
+      </div>
+      <div class="table-wrap">
+        <div class="table-toolbar">
+          <span class="table-toolbar-title">Listado</span>
+          <input id="presupuestoBuscar" class="inp" style="max-width:260px;" placeholder="Número, cliente o N° de cliente" value="${esc(document.getElementById("presupuestoBuscar")?.value || "")}" oninput="buscarPresupuestos()">
+          <select id="presupuestoFiltroEstado" class="inp" style="width:auto;" onchange="buscarPresupuestos()">
+            <option value="">Todos los estados</option>
+            ${["borrador","aprobado","rechazado","vencido","convertido","anulado"].map(estado =>
+                `<option value="${estado}" ${document.getElementById("presupuestoFiltroEstado")?.value === estado ? "selected" : ""}>${estado[0].toUpperCase()+estado.slice(1)}</option>`
+            ).join("")}
+          </select>
+          <button class="btn btn-primary btn-sm" type="button" onclick="abrirModalPresupuesto()">+ Nuevo presupuesto</button>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead><tr><th>Presupuesto</th><th>Cliente</th><th>Creado</th><th>Vigencia</th><th style="text-align:right;">Total</th><th>Estado</th><th>Acciones</th></tr></thead>
+            <tbody>${rows || `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted);">No hay presupuestos</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>`;
+}
+
+function fechaCotizacionPresupuesto(valor) {
+    if (!valor) return "—";
+    const texto = String(valor);
+    const fecha = new Date(/^\d{4}-\d{2}-\d{2}$/.test(texto) ? `${texto}T12:00:00` : texto);
+    return Number.isNaN(fecha.getTime())
+        ? texto
+        : fecha.toLocaleDateString("es-CO", { day: "2-digit", month: "long", year: "numeric" });
+}
+
+async function abrirCotizacionPresupuestoAdmin(presupuestoId) {
+    try {
+        const data = await api("GET", `/presupuestos/${presupuestoId}`);
+        const presupuesto = data.presupuesto;
+        const items = data.items || [];
+        const numero = presupuesto.numero || `P-${Number(presupuestoId)}`;
+        const filas = items.map(item => `
+          <tr>
+            <td><strong>${esc(item.nombre_snapshot)}</strong>
+              ${item.codigo_snapshot ? `<span class="presupuesto-quote-item-code">Código: ${esc(item.codigo_snapshot)}</span>` : ""}
+            </td>
+            <td class="numeric">${Number(item.cantidad)}</td>
+            <td class="numeric">$${fmtMoney(item.precio_unitario)}</td>
+            <td class="numeric">$${fmtMoney(item.descuento_linea)}</td>
+            <td class="numeric"><strong>$${fmtMoney(item.subtotal)}</strong></td>
+          </tr>`).join("");
+        const contenido = document.getElementById("presupuestoCotizacionContenido");
+        contenido.dataset.numero = String(numero);
+        contenido.innerHTML = `
+          <article class="print-document presupuesto-quote-document">
+            <header class="presupuesto-quote-header">
+              <div class="presupuesto-quote-brand">VELO POS<small>COTIZACIONES</small></div>
+              <div class="presupuesto-quote-title">
+                <h1>COTIZACIÓN</h1>
+                <strong>${esc(numero)}</strong>
+              </div>
+            </header>
+            <div class="presupuesto-quote-meta">
+              <div><span>Fecha de emisión</span><strong>${esc(fechaCotizacionPresupuesto(presupuesto.creado_en))}</strong></div>
+              <div><span>Vigencia hasta</span><strong>${esc(fechaCotizacionPresupuesto(presupuesto.vigencia_hasta))}</strong></div>
+              <div><span>Tipo de venta</span><strong>${presupuesto.tipo_venta === "mayoreo" ? "Mayoreo" : "Detal"}</strong></div>
+            </div>
+            <section class="presupuesto-quote-client">
+              <span>Preparada para</span>
+              <strong>${esc(presupuesto.cliente_nombre || "Cliente sin identificar")}</strong>
+              <div class="presupuesto-quote-client-details">
+                ${presupuesto.cliente_numero ? `Cliente #${Number(presupuesto.cliente_numero)}` : ""}
+                ${presupuesto.cliente_telefono ? ` · Tel. ${esc(presupuesto.cliente_telefono)}` : ""}
+                ${presupuesto.creado_por ? ` · Atendido por ${esc(presupuesto.creado_por)}` : ""}
+              </div>
+            </section>
+            <table class="presupuesto-quote-table">
+              <thead><tr><th>Producto</th><th class="numeric">Cant.</th><th class="numeric">Precio unitario</th><th class="numeric">Desc.</th><th class="numeric">Subtotal</th></tr></thead>
+              <tbody>${filas || `<tr><td colspan="5">Sin productos</td></tr>`}</tbody>
+            </table>
+            <div class="presupuesto-quote-totals">
+              <div class="presupuesto-quote-total-row"><span>Subtotal</span><strong>$${fmtMoney(presupuesto.subtotal)}</strong></div>
+              <div class="presupuesto-quote-total-row"><span>Descuento global</span><strong>− $${fmtMoney(presupuesto.descuento)}</strong></div>
+              <div class="presupuesto-quote-total-row presupuesto-quote-total-final"><span>Total cotizado</span><strong>$${fmtMoney(presupuesto.total)}</strong></div>
+            </div>
+            ${presupuesto.notas ? `<section class="presupuesto-quote-notes"><strong>Notas</strong><div>${esc(presupuesto.notas)}</div></section>` : ""}
+            <p class="presupuesto-quote-terms">
+              La disponibilidad de inventario se confirma al convertir la cotización en venta. Esta cotización no reserva existencias.
+            </p>
+          </article>`;
+        document.getElementById("modalCotizacionPresupuestoOverlay").classList.remove("hidden");
+        document.getElementById("btnImprimirCotizacionPresupuesto").focus();
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+function cerrarCotizacionPresupuestoAdmin() {
+    cerrarDocumentoAdmin("modalCotizacionPresupuestoOverlay");
+}
+
+function imprimirCotizacionPresupuestoAdmin() {
+    const numero = document.getElementById("presupuestoCotizacionContenido").dataset.numero || "cotizacion";
+    const nombreArchivo = `Cotizacion-${numero}`.replace(/[^a-zA-Z0-9_-]+/g, "-");
+    imprimirDocumentoAdmin("modalCotizacionPresupuestoOverlay", nombreArchivo);
+}
+
+function opcionesProductosPresupuesto() {
+    return _presupuestoProductos.map(producto => {
+        const stock = Math.max(0, Number(producto.stock_actual) || 0);
+        const unidad = producto.unidad || "und";
+        const disponibilidad = stock > 0 ? `${stock} ${unidad}` : "Sin stock";
+        const codigo = producto.codigo_barras ? ` · ${esc(producto.codigo_barras)}` : "";
+        return `<option value="${Number(producto.id)}">${esc(producto.nombre)} (${esc(disponibilidad)})${codigo}</option>`;
+    }).join("");
+}
+
+async function abrirModalPresupuesto(presupuestoId = null) {
+    const productoOptions = opcionesProductosPresupuesto();
+    const clienteSelect = document.getElementById("presupuestoCliente");
+    clienteSelect.innerHTML = `<option value="">Cliente sin identificar</option>` +
+        _presupuestoClientes.map(c => `<option value="${Number(c.id)}">${esc(c.nombre)} · Cliente #${Number(c.numero_cliente)}</option>`).join("");
+    document.getElementById("presupuestoId").value = presupuestoId ? String(presupuestoId) : "";
+    document.getElementById("modalPresupuestoTitulo").textContent = presupuestoId ? "Editar presupuesto" : "Nuevo presupuesto";
+    document.getElementById("formPresupuesto").reset();
+    document.getElementById("presupuestoId").value = presupuestoId ? String(presupuestoId) : "";
+    document.getElementById("presupuestoLineas").innerHTML = "";
+    document.getElementById("presupuestoLineas").dataset.options = productoOptions;
+
+    if (presupuestoId) {
+        try {
+            const data = await api("GET", `/presupuestos/${presupuestoId}`);
+            const p = data.presupuesto;
+            clienteSelect.value = p.cliente_id ? String(p.cliente_id) : "";
+            document.getElementById("presupuestoTipo").value = p.tipo_venta;
+            document.getElementById("presupuestoVigencia").value = p.vigencia_hasta || "";
+            document.getElementById("presupuestoDescuento").value = p.descuento;
+            document.getElementById("presupuestoNotas").value = p.notas || "";
+            data.items.forEach(item => agregarLineaPresupuesto({
+                producto_id: item.producto_id,
+                cantidad: item.cantidad,
+                descuento: item.descuento_linea,
+            }));
+            calcularTotalPresupuesto();
+        } catch (e) {
+            toast(e.message, "error");
+            return;
+        }
+    } else {
+        agregarLineaPresupuesto();
+    }
+    document.getElementById("modalPresupuestoOverlay").classList.remove("hidden");
+    document.getElementById("presupuestoCliente").focus();
+}
+
+function cerrarModalPresupuesto() {
+    document.getElementById("modalPresupuestoOverlay").classList.add("hidden");
+}
+
+function agregarLineaPresupuesto(datos = null) {
+    const contenedor = document.getElementById("presupuestoLineas");
+    const options = contenedor.dataset.options || opcionesProductosPresupuesto();
+    const linea = document.createElement("div");
+    linea.className = "presupuesto-linea presupuesto-line-grid";
+    linea.innerHTML = `
+      <select class="inp presupuesto-producto" aria-label="Producto" onchange="calcularTotalPresupuesto()">
+        <option value="">Selecciona un producto</option>${options}
+      </select>
+      <span class="presupuesto-stock-status is-unselected" role="status">Selecciona producto</span>
+      <input class="inp presupuesto-cantidad" type="number" min="1" step="1" value="${datos?.cantidad || 1}" aria-label="Cantidad" oninput="calcularTotalPresupuesto()">
+      <span class="presupuesto-unit-price" aria-label="Precio unitario">—</span>
+      <input class="inp presupuesto-descuento" type="number" min="0" step="0.01" value="${datos?.descuento || 0}" aria-label="Descuento de línea" oninput="calcularTotalPresupuesto()">
+      <span class="presupuesto-line-subtotal" aria-label="Subtotal de línea">$0</span>
+      <button class="btn btn-ghost btn-sm presupuesto-remove-line" type="button" aria-label="Eliminar línea" title="Eliminar línea" onclick="this.parentElement.remove();calcularTotalPresupuesto()">✕</button>`;
+    contenedor.appendChild(linea);
+    if (datos?.producto_id) linea.querySelector(".presupuesto-producto").value = String(datos.producto_id);
+    calcularTotalPresupuesto();
+}
+
+function calcularTotalPresupuesto() {
+    const tipo = document.getElementById("presupuestoTipo").value;
+    const lineas = [...document.querySelectorAll("#presupuestoLineas .presupuesto-linea")];
+    const cantidadesPorProducto = new Map();
+    lineas.forEach(linea => {
+        const productoId = Number(linea.querySelector(".presupuesto-producto").value);
+        const cantidad = Math.max(0, Number(linea.querySelector(".presupuesto-cantidad").value || 0));
+        if (productoId > 0) {
+            cantidadesPorProducto.set(productoId, (cantidadesPorProducto.get(productoId) || 0) + cantidad);
+        }
+    });
+    let subtotal = 0;
+    lineas.forEach(linea => {
+        const productoId = Number(linea.querySelector(".presupuesto-producto").value);
+        const cantidad = Math.max(0, Number(linea.querySelector(".presupuesto-cantidad").value || 0));
+        const descuentoLinea = Math.max(0, Number(linea.querySelector(".presupuesto-descuento").value || 0));
+        const producto = _presupuestoProductos.find(p => Number(p.id) === productoId);
+        const estadoStock = linea.querySelector(".presupuesto-stock-status");
+        const precioElement = linea.querySelector(".presupuesto-unit-price");
+        const subtotalElement = linea.querySelector(".presupuesto-line-subtotal");
+        if (!producto) {
+            estadoStock.className = "presupuesto-stock-status is-unselected";
+            estadoStock.textContent = "Selecciona producto";
+            precioElement.textContent = "—";
+            subtotalElement.textContent = "$0";
+            return;
+        }
+        const stock = Math.max(0, Number(producto.stock_actual) || 0);
+        const unidad = producto.unidad || "und";
+        const cantidadProducto = cantidadesPorProducto.get(productoId) || cantidad;
+        if (stock <= 0) {
+            estadoStock.className = "presupuesto-stock-status is-empty";
+            estadoStock.textContent = `Sin stock (0 ${unidad})`;
+        } else if (cantidadProducto > stock) {
+            estadoStock.className = "presupuesto-stock-status is-insufficient";
+            estadoStock.textContent = `Stock insuficiente (disp: ${stock} ${unidad}; solicitado: ${cantidadProducto})`;
+        } else {
+            estadoStock.className = "presupuesto-stock-status is-available";
+            estadoStock.textContent = `En stock (${stock} ${unidad})`;
+        }
+        const mayor = tipo === "mayoreo" && cantidadProducto >= Number(producto.cantidad_minima_mayoreo);
+        const precio = mayor ? Number(producto.precio_mayoreo) : Number(producto.precio_detal);
+        const subtotalLinea = Math.max(0, precio * cantidad - descuentoLinea);
+        precioElement.textContent = `$${fmtMoney(precio)}`;
+        subtotalElement.textContent = `$${fmtMoney(subtotalLinea)}`;
+        subtotal += subtotalLinea;
+    });
+    const descuento = Math.max(0, Number(document.getElementById("presupuestoDescuento").value || 0));
+    document.getElementById("presupuestoSubtotal").textContent = `$${fmtMoney(subtotal)}`;
+    document.getElementById("presupuestoDescuentoResumen").textContent = `$${fmtMoney(descuento)}`;
+    document.getElementById("presupuestoTotal").textContent = `$${fmtMoney(Math.max(0, subtotal - descuento))}`;
+}
+
+async function guardarPresupuesto(event) {
+    event.preventDefault();
+    const id = document.getElementById("presupuestoId").value;
+    const items = [...document.querySelectorAll("#presupuestoLineas .presupuesto-linea")].map(linea => ({
+        producto_id: Number(linea.querySelector(".presupuesto-producto").value),
+        cantidad: Number(linea.querySelector(".presupuesto-cantidad").value),
+        descuento: Number(linea.querySelector(".presupuesto-descuento").value || 0),
+    })).filter(item => item.producto_id > 0);
+    if (!items.length) {
+        toast("Agrega al menos un producto", "error");
+        return;
+    }
+    const body = {
+        cliente_id: document.getElementById("presupuestoCliente").value || null,
+        tipo_venta: document.getElementById("presupuestoTipo").value,
+        vigencia_hasta: document.getElementById("presupuestoVigencia").value || null,
+        descuento: Number(document.getElementById("presupuestoDescuento").value || 0),
+        notas: document.getElementById("presupuestoNotas").value.trim(),
+        items,
+    };
+    const btn = document.getElementById("presupuestoGuardarBtn");
+    btn.disabled = true;
+    try {
+        const respuesta = await api(id ? "PUT" : "POST", id ? `/presupuestos/${id}` : "/presupuestos", body);
+        const presupuestoGuardadoId = Number(id || respuesta.presupuesto_id);
+        toast(id ? "Presupuesto actualizado" : "Presupuesto creado", "success");
+        cerrarModalPresupuesto();
+        await renderPresupuestos();
+        if (presupuestoGuardadoId > 0) await abrirCotizacionPresupuestoAdmin(presupuestoGuardadoId);
+    } catch (e) {
+        toast(e.message, "error");
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function cambiarEstadoPresupuesto(id, estado) {
+    if (estado === "aprobado" && !confirm("¿Aprobar este presupuesto?")) return;
+    if (estado === "rechazado" && !confirm("¿Rechazar este presupuesto?")) return;
+    try {
+        await api("PATCH", `/presupuestos/${id}/estado`, { estado });
+        toast(`Presupuesto marcado como ${estado}`, "success");
+        await renderPresupuestos();
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+async function abrirDetallePresupuesto(id) {
+    try {
+        const data = await api("GET", `/presupuestos/${id}`);
+        const p = data.presupuesto;
+        const items = data.items.map(i =>
+            `<div class="ticket-linea"><span class="ticket-desc">${esc(i.nombre_snapshot)} × ${Number(i.cantidad)}<br><small>$${fmt(i.precio_unitario)} c/u</small></span><span class="ticket-monto">$${fmt(i.subtotal)}</span></div>`
+        ).join("");
+        document.getElementById("modalVentaTitulo").textContent = `Presupuesto ${p.numero}`;
+        document.getElementById("modalVentaContenido").innerHTML = `
+          <div style="font-size:.78rem;color:var(--muted);margin-bottom:12px;">
+            Cliente: ${esc(p.cliente_nombre || "Sin identificar")} · Estado: ${esc(p.estado)} · Vigencia: ${esc(p.vigencia_hasta || "Sin límite")}
+          </div>
+          ${items || "<p style='color:var(--muted);'>Sin productos</p>"}
+          <div class="ticket-total"><span>Descuento</span><span>$${fmt(p.descuento)}</span></div>
+          <div class="ticket-total"><span>TOTAL</span><span>$${fmt(p.total)}</span></div>
+          ${p.notas ? `<p style="font-size:.78rem;color:var(--muted);margin-top:12px;"><strong>Notas:</strong> ${esc(p.notas)}</p>` : ""}
+        `;
+        document.getElementById("modalVentaOverlay").classList.remove("hidden");
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+function abrirConvertirPresupuesto(id, total) {
+    document.getElementById("presupuestoConvertirId").value = String(id);
+    document.getElementById("presupuestoConvertirResumen").textContent = `Total del presupuesto: $${fmt(total)}. Se verificará el inventario antes de generar la venta.`;
+    document.getElementById("presupuestoRecibido").value = "";
+    document.getElementById("modalConvertirPresupuestoOverlay").classList.remove("hidden");
+    document.getElementById("presupuestoMetodo").focus();
+}
+
+function cerrarConvertirPresupuesto() {
+    document.getElementById("modalConvertirPresupuestoOverlay").classList.add("hidden");
+}
+
+async function confirmarConversionPresupuesto() {
+    const id = Number(document.getElementById("presupuestoConvertirId").value);
+    const metodo = document.getElementById("presupuestoMetodo").value;
+    const recibido = Number(document.getElementById("presupuestoRecibido").value || 0);
+    try {
+        const data = await api("POST", `/presupuestos/${id}/convertir`, {
+            metodo_pago: metodo,
+            monto_recibido: recibido,
+        });
+        cerrarConvertirPresupuesto();
+        toast(`Presupuesto convertido a venta #${data.venta_id}`, "success");
+        await renderPresupuestos();
     } catch (e) {
         toast(e.message, "error");
     }
@@ -858,7 +1483,7 @@ async function renderCartera() {
               <span class="table-toolbar-title">Cartera por cliente</span>
               <button class="btn btn-ghost btn-sm" type="button" onclick="exportarCarteraAdmin()">Exportar cuentas CSV</button>
               <button class="btn btn-ghost btn-sm" type="button" onclick="exportarAbonosCarteraAdmin()">Exportar abonos CSV</button>
-              <input id="carteraBuscarAdmin" class="inp" style="max-width:260px;" placeholder="Buscar por cliente o documento" oninput="filtrarCarteraAdmin()">
+              <input id="carteraBuscarAdmin" class="inp" style="max-width:260px;" placeholder="Buscar por cliente o N° de cliente" oninput="filtrarCarteraAdmin()">
               <select id="carteraFiltroAdmin" class="inp" style="width:auto;" onchange="filtrarCarteraAdmin()">
                 <option value="todas">Todas</option>
                 <option value="pendiente">Pendientes</option>
@@ -880,7 +1505,7 @@ async function renderCartera() {
             <div class="table-toolbar"><span class="table-toolbar-title">Facturas, cuotas y abonos</span></div>
             <div class="cartera-table-scroll">
               <table class="cartera-accounts-table">
-                <thead><tr><th>Cliente</th><th>Origen</th><th>Vencimiento</th><th class="numeric-cell">Saldo inicial</th><th class="numeric-cell">Abonado</th><th class="numeric-cell">Pendiente</th><th>Cuotas / abonos</th><th>Seguimiento</th><th>Registrar abono</th></tr></thead>
+                <thead><tr><th>Cliente</th><th>Origen</th><th>Vencimiento</th><th class="numeric-cell">Saldo inicial</th><th class="numeric-cell">Abonado</th><th class="numeric-cell">Pendiente</th><th>Cuotas / abonos</th><th>Registrar abono</th></tr></thead>
                 <tbody id="carteraCuentasTbody"></tbody>
               </table>
             </div>
@@ -930,7 +1555,7 @@ function renderCarteraListas() {
     const cuentas = _carteraCuentas.filter(c => {
         const saldo = Number(c.saldo_pendiente);
         const vencida = saldoCuotasHasta(c, hoy, true) > 0;
-        const coincideTexto = `${c.cliente_nombre} ${c.cliente_documento}`.toLowerCase().includes(texto);
+        const coincideTexto = `${c.cliente_nombre} ${c.cliente_numero}`.toLowerCase().includes(texto);
         const coincideEstado = estado === "todas"
             || (estado === "pendiente" && saldo > 0)
             || (estado === "vencida" && vencida)
@@ -943,7 +1568,7 @@ function renderCarteraListas() {
         if (!clientes.has(c.cliente_id)) {
             clientes.set(c.cliente_id, {
                 id: c.cliente_id, nombre: c.cliente_nombre,
-                documento: c.cliente_documento, cuentas: [],
+                numero_cliente: c.cliente_numero, cuentas: [],
             });
         }
         clientes.get(c.cliente_id).cuentas.push(c);
@@ -953,7 +1578,7 @@ function renderCarteraListas() {
         const saldo = cliente.cuentas.reduce((sum, c) => sum + Number(c.saldo_pendiente), 0);
         const inicial = cliente.cuentas.reduce((sum, c) => sum + Number(c.total), 0);
         return `<tr>
-          <td><strong>${esc(cliente.nombre)}</strong><br><span style="font-size:.72rem;color:var(--muted);">${esc(cliente.documento)}</span></td>
+          <td><strong>${esc(cliente.nombre)}</strong><br><span style="font-size:.72rem;color:var(--muted);">Cliente #${Number(cliente.numero_cliente)}</span></td>
           <td>${cliente.cuentas.length}</td><td>$${fmtMoney(inicial)}</td>
           <td>$${fmtMoney(inicial - saldo)}</td><td style="font-weight:700;">$${fmtMoney(saldo)}</td>
           <td><button class="btn btn-ghost btn-sm" onclick="verEstadoCuentaAdmin(${Number(cliente.id)})">Estado de cuenta</button></td>
@@ -966,39 +1591,10 @@ function renderCarteraListas() {
         const abonado = Number(c.total) - saldo;
         const cuotas = Array.isArray(c.cuotas) ? c.cuotas : [];
         const abonos = Array.isArray(c.abonos) ? c.abonos : [];
-        const seguimientos = Array.isArray(c.seguimientos) ? c.seguimientos : [];
         const totalCuotas = cuotas.reduce((total, cuota) => total + Number(cuota.monto || 0), 0);
         const titulo = c.origen === "venta" ? `Factura #${Number(c.venta_id)}` : "Saldo inicial";
-        const listaAbonos = abonos.map(a => {
-            const partes = [
-                ["Efectivo", a.monto_efectivo],
-                ["Tarjeta", a.monto_tarjeta],
-                ["Transferencia", a.monto_transferencia],
-            ].filter(([, monto]) => Number(monto) > 0);
-            const detalleMixto = a.metodo_pago === "mixto"
-                ? partes.length
-                    ? ` · ${partes.map(([medio, monto]) => `${medio} $${fmtMoney(monto)}`).join(" + ")}`
-                    : " · Desglose no disponible (abono anterior)"
-                : "";
-            const reverso = a.revertido
-                ? `<div style="color:var(--danger);">Reversado ${esc(a.reversion_fecha || "")} por ${esc(a.reversion_usuario || "Admin")}: ${esc(a.motivo_reversion || "")}</div>`
-                : `<button class="btn btn-danger btn-sm" type="button" onclick="reversarAbonoAdmin(${Number(c.id)},${Number(a.id)})">Reversar</button>`;
-            return `<div style="font-size:.72rem;padding:4px 0;border-bottom:1px solid var(--border);">
-              ${esc(a.fecha)} · ${esc(a.usuario || "—")} · ${esc(a.metodo_pago)} · $${fmtMoney(a.monto)}${detalleMixto}
-              <div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
-                <button class="btn btn-ghost btn-sm" type="button" onclick="verReciboAbonoAdmin(${Number(c.id)},${Number(a.id)})">Recibo</button>
-                ${reverso}
-              </div>
-            </div>`;
-        }).join("");
-        const listaSeguimientos = seguimientos.map(s => `
-          <div style="font-size:.72rem;padding:4px 0;border-bottom:1px solid var(--border);">
-            <strong>${esc(etiquetaResultadoSeguimiento(s.resultado))}</strong> · ${esc(s.fecha)} · ${esc(s.usuario || "—")}
-            <div>${esc(etiquetaCanalSeguimiento(s.canal))}${s.telefono ? ` · ${esc(s.telefono)}` : ""}${s.proxima_fecha ? ` · Próximo contacto: ${esc(s.proxima_fecha)}` : ""}</div>
-            ${s.notas ? `<div>${esc(s.notas)}</div>` : ""}
-          </div>`).join("");
         return `<tr>
-          <td><strong>${esc(c.cliente_nombre)}</strong><br><span style="color:var(--muted);font-size:.72rem;">${esc(c.cliente_documento)}</span></td>
+          <td><strong>${esc(c.cliente_nombre)}</strong><br><span style="color:var(--muted);font-size:.72rem;">Cliente #${Number(c.cliente_numero)}</span></td>
           <td>${titulo}</td>
           <td>${esc(c.proximo_vencimiento || "—")}</td>
           <td class="numeric-cell">$${fmtMoney(c.total)}</td>
@@ -1009,44 +1605,173 @@ function renderCarteraListas() {
               <span>${cuotas.length} ${cuotas.length === 1 ? "cuota" : "cuotas"} · $${fmtMoney(totalCuotas)}</span>
               <span class="muted">${abonos.length} ${abonos.length === 1 ? "abono registrado" : "abonos registrados"}</span>
             </div>
-            <details class="cartera-detail-disclosure">
-              <summary class="cartera-detail-toggle" aria-controls="carteraDetalle-${Number(c.id)}">Detalle / Editar</summary>
-              <div id="carteraDetalle-${Number(c.id)}" class="cartera-detail-panel">
-                ${cuotas.length ? `<div><div class="cartera-detail-title">Cuotas</div>${cuotas.map(q => `<div class="cartera-detail-item">Cuota ${Number(q.numero)} · vence ${esc(q.vencimiento)} · $${fmtMoney(q.monto)} · abonado $${fmtMoney(q.abonado)}</div>`).join("")}${saldo > 0 ? `<button class="btn btn-ghost btn-sm" type="button" onclick="editarCuotasAdmin(${Number(c.id)})">Editar cuotas</button>` : ""}</div>` : ""}
-                ${abonos.length ? `<div><div class="cartera-detail-title">Abonos</div>${listaAbonos}</div>` : `<span class="muted">Sin abonos registrados</span>`}
-              </div>
-            </details>
+            <button class="btn btn-ghost btn-sm cartera-open-drawer" type="button"
+                    data-account-id="${Number(c.id)}" aria-haspopup="dialog"
+                    aria-controls="carteraDrawerOverlay"
+                    onclick="abrirDrawerCarteraAdmin(${Number(c.id)},this)">Ver detalle</button>
           </td>
           <td>
-            <div class="cartera-follow-up">
-              ${seguimientos.length ? `<details><summary>${seguimientos.length} seguimiento(s)</summary>${listaSeguimientos}</details>` : `<span class="cartera-follow-up-empty">Sin seguimiento</span>`}
-              <button class="btn btn-ghost btn-sm" type="button" onclick="abrirSeguimientoAdmin(${Number(c.id)})">Registrar contacto</button>
-            </div>
+            <button class="btn btn-primary btn-sm cartera-abono-open" type="button"
+                    data-factura-id="${Number(c.id)}"
+                    data-cliente="${esc(c.cliente_nombre)}"
+                    data-origen="${esc(titulo)}"
+                    data-pendiente="${saldo}"
+                    aria-label="Abonar a ${esc(c.cliente_nombre)}"
+                    aria-haspopup="dialog" aria-controls="carteraAbonoOverlay"
+                    onclick="abrirModalAbonoCarteraAdmin(this)" ${saldo <= 0 ? "disabled" : ""}>Abonar</button>
           </td>
-          <td>${saldo > 0 ? `<form class="cartera-payment-form" novalidate onsubmit="registrarAbonoAdmin(event,${Number(c.id)})">
-            <div class="cartera-payment-controls">
-            <input id="abonoMontoAdmin-${Number(c.id)}" type="number" min="0.01" max="${saldo}" step="0.01" class="inp" placeholder="Monto" aria-label="Monto del abono" required>
-            <select id="abonoMetodoAdmin-${Number(c.id)}" class="inp" aria-label="Método de pago" onchange="actualizarDesgloseAbonoAdmin(${Number(c.id)})">
-              <option value="efectivo">Efectivo</option><option value="tarjeta">Tarjeta</option><option value="transferencia">Transferencia</option><option value="mixto">Mixto</option>
-            </select>
-            <button class="btn btn-primary btn-sm" type="submit">Abonar</button>
-            </div>
-            <div id="abonoDesglose-${Number(c.id)}" class="cartera-mixed-breakdown hidden">
-              <input id="abonoEfectivo-${Number(c.id)}" type="number" min="0" step="0.01" class="inp" placeholder="Efectivo" aria-label="Monto en efectivo" oninput="actualizarTotalMixtoAdmin(${Number(c.id)})">
-              <input id="abonoTarjeta-${Number(c.id)}" type="number" min="0" step="0.01" class="inp" placeholder="Tarjeta" aria-label="Monto con tarjeta" oninput="actualizarTotalMixtoAdmin(${Number(c.id)})">
-              <input id="abonoTransferencia-${Number(c.id)}" type="number" min="0" step="0.01" class="inp" placeholder="Transferencia" aria-label="Monto por transferencia" oninput="actualizarTotalMixtoAdmin(${Number(c.id)})">
-            </div>
-            <div id="abonoError-${Number(c.id)}" class="cartera-payment-error" role="alert" aria-live="polite"></div>
-          </form>` : "—"}</td>
         </tr>`;
-    }).join("") || `<tr><td colspan="9" style="text-align:center;padding:18px;color:var(--muted);">No hay cuentas que coincidan con el filtro</td></tr>`;
-    document.querySelectorAll("#carteraCuentasTbody .cartera-detail-disclosure").forEach(detalle => {
-        const resumen = detalle.querySelector("summary");
-        resumen.setAttribute("aria-expanded", String(detalle.open));
-        detalle.addEventListener("toggle", () => {
-            resumen.setAttribute("aria-expanded", String(detalle.open));
-        });
+    }).join("") || `<tr><td colspan="8" style="text-align:center;padding:18px;color:var(--muted);">No hay cuentas que coincidan con el filtro</td></tr>`;
+    if (_carteraDrawerCuentaId !== null) {
+        const cuenta = _carteraCuentas.find(item => Number(item.id) === _carteraDrawerCuentaId);
+        if (cuenta) renderCarteraDrawerAdmin(cuenta);
+        else cerrarDrawerCarteraAdmin();
+    }
+}
+
+function renderCarteraDrawerAdmin(cuenta) {
+    const saldo = Number(cuenta.saldo_pendiente);
+    const total = Number(cuenta.total);
+    const abonado = total - saldo;
+    const cuotas = Array.isArray(cuenta.cuotas) ? cuenta.cuotas : [];
+    const abonos = Array.isArray(cuenta.abonos) ? cuenta.abonos.slice().reverse() : [];
+    const seguimientos = Array.isArray(cuenta.seguimientos) ? cuenta.seguimientos : [];
+    const hoy = hoyCarteraISO();
+    const origen = cuenta.origen === "venta"
+        ? `Factura #${Number(cuenta.venta_id)}`
+        : "Saldo inicial";
+    const documento = cuenta.cliente_documento
+        ? `Documento: ${cuenta.cliente_documento}`
+        : "Documento: No registrado";
+
+    document.getElementById("carteraDrawerTitle").textContent = cuenta.cliente_nombre;
+    document.getElementById("carteraDrawerMeta").textContent =
+        `${documento} · Cliente #${Number(cuenta.cliente_numero)} · ${origen} · Vence: ${cuenta.proximo_vencimiento || "Sin vencimientos pendientes"}`;
+
+    const listaCuotas = cuotas.length ? cuotas.map(cuota => {
+        const monto = Number(cuota.monto) || 0;
+        const pagado = Number(cuota.abonado) || 0;
+        const pendiente = Math.max(0, monto - pagado);
+        const estado = pendiente <= 0.009
+            ? { texto: "Pagada", clase: "is-paid" }
+            : cuota.fecha_iso < hoy
+                ? { texto: "Vencida", clase: "is-overdue" }
+                : { texto: "Pendiente", clase: "is-pending" };
+        return `<div class="cartera-drawer-row">
+          <div class="cartera-drawer-row-main">
+            <div class="cartera-drawer-row-title">Cuota ${Number(cuota.numero)} · $${fmtMoney(monto)}</div>
+            <div class="cartera-drawer-row-meta">Vence ${esc(cuota.vencimiento)} · Abonado $${fmtMoney(pagado)} · Pendiente $${fmtMoney(pendiente)}</div>
+          </div>
+          <span class="cartera-drawer-status ${estado.clase}">${estado.texto}</span>
+        </div>`;
+    }).join("") : `<div class="cartera-drawer-empty">Esta cuenta no tiene cuotas.</div>`;
+
+    const listaAbonos = abonos.length ? abonos.map(abono => {
+        const desglose = [
+            ["Efectivo", abono.monto_efectivo],
+            ["Tarjeta", abono.monto_tarjeta],
+            ["Transferencia", abono.monto_transferencia],
+        ].filter(([, monto]) => Number(monto) > 0)
+            .map(([medio, monto]) => `${medio} $${fmtMoney(monto)}`).join(" + ");
+        const metodo = ({
+            efectivo: "Efectivo",
+            tarjeta: "Tarjeta",
+            transferencia: "Transferencia",
+            mixto: "Mixto",
+        })[abono.metodo_pago] || abono.metodo_pago || "—";
+        const reversado = abono.revertido
+            ? `<div class="cartera-drawer-reversed">Reversado ${esc(abono.reversion_fecha || "")} por ${esc(abono.reversion_usuario || "Admin")}${abono.motivo_reversion ? ` · ${esc(abono.motivo_reversion)}` : ""}</div>`
+            : `<button class="btn btn-danger btn-sm" type="button" onclick="reversarAbonoAdmin(${Number(cuenta.id)},${Number(abono.id)})">Reversar</button>`;
+        const soporte = abono.tiene_comprobante
+            ? `<button class="btn btn-ghost btn-sm" type="button" onclick="verComprobanteAbonoAdmin(${Number(cuenta.id)},${Number(abono.id)})">Ver comprobante</button>`
+            : "";
+        return `<article class="cartera-drawer-payment">
+          <div class="cartera-drawer-payment-top">
+            <div>
+              <div class="cartera-drawer-payment-title">${esc(abono.fecha)} · ${esc(abono.usuario || "—")} · ${esc(metodo)}</div>
+              ${metodo === "Mixto" ? `<div class="cartera-drawer-payment-meta">${esc(desglose || "Desglose no disponible")}</div>` : ""}
+            </div>
+            <strong class="cartera-drawer-payment-amount">$${fmtMoney(abono.monto)}</strong>
+          </div>
+          <div class="cartera-drawer-payment-actions">
+            <div class="cartera-drawer-payment-links">
+              <button class="btn btn-ghost btn-sm" type="button" onclick="verReciboAbonoAdmin(${Number(cuenta.id)},${Number(abono.id)})">Recibo</button>
+              ${soporte}
+            </div>
+            <div class="cartera-drawer-reverse">${reversado}</div>
+          </div>
+        </article>`;
+    }).join("") : `<div class="cartera-drawer-empty">Aún no hay abonos registrados.</div>`;
+
+    const listaSeguimientos = seguimientos.length ? seguimientos.map(seguimiento => `
+      <article class="cartera-drawer-row">
+        <div class="cartera-drawer-row-main">
+          <div class="cartera-drawer-row-title">${esc(etiquetaResultadoSeguimiento(seguimiento.resultado))} · ${esc(seguimiento.fecha)} · ${esc(seguimiento.usuario || "—")}</div>
+          <div class="cartera-drawer-row-meta">
+            ${esc(etiquetaCanalSeguimiento(seguimiento.canal))}
+            ${seguimiento.telefono ? ` · ${esc(seguimiento.telefono)}` : ""}
+            ${seguimiento.proxima_fecha ? ` · Próximo contacto: ${esc(seguimiento.proxima_fecha)}` : ""}
+            ${seguimiento.notas ? `<div class="cartera-drawer-followup-notes">${esc(seguimiento.notas)}</div>` : ""}
+          </div>
+        </div>
+      </article>`).join("") : `<div class="cartera-drawer-empty">Sin seguimientos registrados.</div>`;
+
+    document.getElementById("carteraDrawerContent").innerHTML = `
+      <div class="cartera-drawer-kpis" aria-label="Resumen de saldos">
+        <div class="cartera-drawer-kpi"><span class="cartera-drawer-kpi-label">Saldo inicial</span><strong class="cartera-drawer-kpi-value">$${fmtMoney(total)}</strong></div>
+        <div class="cartera-drawer-kpi"><span class="cartera-drawer-kpi-label">Abonado</span><strong class="cartera-drawer-kpi-value">$${fmtMoney(abonado)}</strong></div>
+        <div class="cartera-drawer-kpi"><span class="cartera-drawer-kpi-label">Saldo pendiente</span><strong class="cartera-drawer-kpi-value">$${fmtMoney(saldo)}</strong></div>
+      </div>
+      <section class="cartera-drawer-section" aria-labelledby="carteraDrawerCuotasTitle">
+        <div class="cartera-drawer-section-header">
+          <div><h3 id="carteraDrawerCuotasTitle" class="cartera-drawer-section-title">Cuotas</h3><span class="cartera-drawer-count">${cuotas.length} ${cuotas.length === 1 ? "cuota" : "cuotas"}</span></div>
+          ${saldo > 0 ? `<button class="btn btn-ghost btn-sm" type="button" onclick="editarCuotasAdmin(${Number(cuenta.id)})">Editar cuotas</button>` : ""}
+        </div>
+        <div class="cartera-drawer-list">${listaCuotas}</div>
+      </section>
+      <section class="cartera-drawer-section" aria-labelledby="carteraDrawerAbonosTitle">
+        <div class="cartera-drawer-section-header">
+          <div><h3 id="carteraDrawerAbonosTitle" class="cartera-drawer-section-title">Abonos realizados</h3><span class="cartera-drawer-count">${abonos.length} ${abonos.length === 1 ? "abono" : "abonos"}</span></div>
+        </div>
+        <div class="cartera-drawer-list">${listaAbonos}</div>
+      </section>
+      <section class="cartera-drawer-section" aria-labelledby="carteraDrawerSeguimientosTitle">
+        <div class="cartera-drawer-section-header">
+          <div><h3 id="carteraDrawerSeguimientosTitle" class="cartera-drawer-section-title">Seguimiento</h3><span class="cartera-drawer-count">${seguimientos.length} ${seguimientos.length === 1 ? "registro" : "registros"}</span></div>
+          <button class="btn btn-primary btn-sm" type="button" onclick="abrirSeguimientoAdmin(${Number(cuenta.id)})">Registrar contacto</button>
+        </div>
+        <div class="cartera-drawer-list">${listaSeguimientos}</div>
+      </section>`;
+}
+
+function abrirDrawerCarteraAdmin(cuentaId, disparador) {
+    const cuenta = _carteraCuentas.find(item => Number(item.id) === cuentaId);
+    if (!cuenta) return;
+    _carteraDrawerCuentaId = cuentaId;
+    _carteraDrawerTrigger = disparador || document.activeElement;
+    renderCarteraDrawerAdmin(cuenta);
+    const overlay = document.getElementById("carteraDrawerOverlay");
+    overlay.setAttribute("aria-hidden", "false");
+    document.body.classList.add("cartera-drawer-open");
+    requestAnimationFrame(() => {
+        overlay.classList.add("is-open");
+        overlay.querySelector(".cartera-drawer-close").focus();
     });
+}
+
+function cerrarDrawerCarteraAdmin() {
+    const overlay = document.getElementById("carteraDrawerOverlay");
+    if (!overlay || !_carteraDrawerCuentaId) return;
+    const cuentaId = _carteraDrawerCuentaId;
+    overlay.classList.remove("is-open");
+    overlay.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("cartera-drawer-open");
+    const disparador = _carteraDrawerTrigger?.isConnected
+        ? _carteraDrawerTrigger
+        : document.querySelector(`[data-account-id="${cuentaId}"]`);
+    _carteraDrawerCuentaId = null;
+    _carteraDrawerTrigger = null;
+    disparador?.focus();
 }
 
 function filtrarCarteraAdmin() {
@@ -1098,7 +1823,7 @@ function antiguedadCartera(cuentas, hoy) {
 function exportarCarteraAdmin() {
     const filas = _carteraCuentas.map(cuenta => [
         cuenta.cliente_nombre,
-        cuenta.cliente_documento,
+        cuenta.cliente_numero,
         cuenta.cliente_telefono || "",
         cuenta.origen === "venta" ? "Venta a crédito" : "Saldo anterior",
         cuenta.venta_id ? `Factura ${cuenta.venta_id}` : "",
@@ -1110,7 +1835,7 @@ function exportarCarteraAdmin() {
         cuenta.descripcion || "",
     ]);
     descargarCsvCartera("cartera", [
-        "cliente", "documento", "telefono", "origen", "factura", "fecha", "saldo_inicial",
+        "cliente", "numero_cliente", "telefono", "origen", "factura", "fecha", "saldo_inicial",
         "abonado", "pendiente", "proximo_vencimiento", "descripcion",
     ], filas);
 }
@@ -1120,7 +1845,7 @@ function exportarAbonosCarteraAdmin() {
         (cuenta.abonos || []).map(abono => [
             abono.id,
             cuenta.cliente_nombre,
-            cuenta.cliente_documento,
+            cuenta.cliente_numero,
             cuenta.origen === "venta" ? "Venta a crédito" : "Saldo anterior",
             cuenta.venta_id ? `Factura ${cuenta.venta_id}` : "",
             abono.fecha,
@@ -1141,7 +1866,7 @@ function exportarAbonosCarteraAdmin() {
         return;
     }
     descargarCsvCartera("abonos-cartera", [
-        "abono_id", "cliente", "documento", "origen", "factura",
+        "abono_id", "cliente", "numero_cliente", "origen", "factura",
         "fecha", "recibido_por", "monto", "metodo_pago", "monto_efectivo",
         "monto_tarjeta", "monto_transferencia", "estado", "motivo_reversion",
         "fecha_reversion", "reversado_por",
@@ -1204,15 +1929,15 @@ async function registrarCarteraAnteriorAdmin(event) {
     const body = {
         cliente: {
             nombre: document.getElementById("carteraNombreAdmin").value.trim(),
-            documento: document.getElementById("carteraDocumentoAdmin").value.trim(),
+            numero_cliente: document.getElementById("carteraNumeroAdmin").value.trim() || null,
         },
         saldo: Number(document.getElementById("carteraSaldoAdmin").value),
         fecha_vencimiento: document.getElementById("carteraVencimientoAdmin").value,
         descripcion: document.getElementById("carteraDescripcionAdmin").value.trim(),
     };
     try {
-        await api("POST", "/cartera/anterior", body);
-        toast("Saldo de cartera anterior registrado", "success");
+        const respuesta = await api("POST", "/cartera/anterior", body);
+        toast(`Saldo anterior registrado · cliente #${respuesta.numero_cliente}`, "success");
         cerrarModalCarteraAdmin("modalSaldoCarteraOverlay");
         await renderCartera();
         document.getElementById("carteraRegistrarSaldoBtn")?.focus();
@@ -1221,97 +1946,106 @@ async function registrarCarteraAnteriorAdmin(event) {
     }
 }
 
-function mostrarErrorAbonoAdmin(cuentaId, mensaje) {
-    const elemento = document.getElementById(`abonoError-${cuentaId}`);
-    if (elemento) elemento.textContent = mensaje;
+function abrirModalAbonoCarteraAdmin(boton) {
+    const cuentaId = Number(boton.dataset.facturaId);
+    const cuenta = _carteraCuentas.find(item => Number(item.id) === cuentaId);
+    const saldoPendiente = Number(boton.dataset.pendiente);
+    if (!cuenta || !Number.isFinite(saldoPendiente) || saldoPendiente <= 0) return;
+
+    _carteraAbonoCuentaId = cuentaId;
+    _carteraAbonoSaldo = saldoPendiente;
+    _carteraAbonoTrigger = boton;
+    document.getElementById("carteraAbonoForm").reset();
+    document.getElementById("carteraAbonoError").textContent = "";
+    document.getElementById("carteraAbonoCliente").textContent = boton.dataset.cliente || cuenta.cliente_nombre;
+    const documento = cuenta.cliente_documento
+        ? `Documento: ${cuenta.cliente_documento}`
+        : `Cliente #${Number(cuenta.cliente_numero)}`;
+    document.getElementById("carteraAbonoContexto").textContent =
+        `${documento} · ${boton.dataset.origen || "Cuenta de cartera"}`;
+    document.getElementById("carteraAbonoSaldo").textContent = `$${fmtMoney(saldoPendiente)}`;
+    const monto = document.getElementById("carteraAbonoMonto");
+    monto.max = String(saldoPendiente);
+    actualizarNombreComprobanteAbonoAdmin();
+    document.getElementById("carteraAbonoOverlay").classList.remove("hidden");
+    monto.focus();
 }
 
-async function registrarAbonoAdmin(event, cuentaId) {
+function cerrarModalAbonoCarteraAdmin(restaurarFoco = true) {
+    const overlay = document.getElementById("carteraAbonoOverlay");
+    if (!overlay || _carteraAbonoCuentaId === null) return;
+    const cuentaId = _carteraAbonoCuentaId;
+    overlay.classList.add("hidden");
+    document.getElementById("carteraAbonoForm").reset();
+    document.getElementById("carteraAbonoError").textContent = "";
+    actualizarNombreComprobanteAbonoAdmin();
+    _carteraAbonoCuentaId = null;
+    _carteraAbonoSaldo = null;
+    const disparador = _carteraAbonoTrigger?.isConnected
+        ? _carteraAbonoTrigger
+        : document.querySelector(`[data-factura-id="${cuentaId}"]`);
+    _carteraAbonoTrigger = null;
+    if (restaurarFoco) disparador?.focus();
+}
+
+function llenarSaldoPendienteAbonoAdmin() {
+    if (!_carteraAbonoSaldo) return;
+    const monto = document.getElementById("carteraAbonoMonto");
+    monto.value = _carteraAbonoSaldo.toFixed(2);
+    monto.focus();
+}
+
+function actualizarNombreComprobanteAbonoAdmin() {
+    const archivo = document.getElementById("carteraAbonoComprobante").files[0];
+    const metodo = document.getElementById("carteraAbonoMetodo").value;
+    document.getElementById("carteraAbonoArchivoNombre").textContent =
+        archivo ? archivo.name : (metodo === "transferencia" ? "Soporte transferencia" : "Soporte opcional");
+}
+
+async function registrarAbonoAdmin(event) {
     event.preventDefault();
-    const formulario = event.currentTarget;
-    const boton = formulario.querySelector('button[type="submit"]');
-    const montoInput = document.getElementById(`abonoMontoAdmin-${cuentaId}`);
-    const saldoPendiente = Number(_carteraCuentas.find(c => Number(c.id) === cuentaId)?.saldo_pendiente);
-    const metodo = document.getElementById(`abonoMetodoAdmin-${cuentaId}`).value;
-    let monto = Number(montoInput.value);
-    const invalidar = mensaje => {
-        mostrarErrorAbonoAdmin(cuentaId, mensaje);
-        (metodo === "mixto"
-            ? document.getElementById(`abonoEfectivo-${cuentaId}`)
-            : montoInput).focus();
-    };
-    if (!Number.isFinite(saldoPendiente) || saldoPendiente <= 0) {
-        invalidar("Esta cuenta no tiene un saldo pendiente válido.");
+    const cuentaId = _carteraAbonoCuentaId;
+    const saldoPendiente = Number(_carteraAbonoSaldo);
+    const montoInput = document.getElementById("carteraAbonoMonto");
+    const error = document.getElementById("carteraAbonoError");
+    const boton = document.getElementById("carteraAbonoConfirmar");
+    const valor = Number(montoInput.value);
+    const centavos = Math.round(valor * 100);
+
+    if (cuentaId === null || !Number.isFinite(saldoPendiente) || saldoPendiente <= 0) {
+        error.textContent = "No se encontró una cuenta con saldo pendiente.";
+        return;
+    }
+    if (!Number.isFinite(valor) || centavos <= 0) {
+        error.textContent = "Ingresa un monto mayor que cero.";
+        montoInput.focus();
+        return;
+    }
+    if (centavos > Math.round(saldoPendiente * 100)) {
+        error.textContent = `El abono no puede superar el saldo pendiente de $${fmtMoney(saldoPendiente)}.`;
+        montoInput.focus();
         return;
     }
 
-    const body = { monto, metodo_pago: metodo };
-    if (metodo === "mixto") {
-        const campos = ["Efectivo", "Tarjeta", "Transferencia"].map(medio =>
-            document.getElementById(`abono${medio}-${cuentaId}`).value.trim());
-        const partesIngresadas = campos.map(valor => valor === "" ? 0 : Number(valor));
-        if (partesIngresadas.some(valor => !Number.isFinite(valor) || valor < 0)) {
-            invalidar("Los importes del desglose deben ser números iguales o mayores que cero.");
-            return;
-        }
-        const partes = partesIngresadas.map(valor => Math.round(valor * 100) / 100);
-        body.desglose = {
-            efectivo: partes[0],
-            tarjeta: partes[1],
-            transferencia: partes[2],
-        };
-        monto = Math.round(partes.reduce((total, parte) => total + parte, 0) * 100) / 100;
-        body.monto = monto;
-    }
-    if (!Number.isFinite(monto) || monto <= 0) {
-        invalidar("Ingresa un monto de abono mayor que cero.");
-        return;
-    }
-    if (Math.round(monto * 100) > Math.round(saldoPendiente * 100)) {
-        invalidar(`El abono no puede superar el saldo pendiente de $${fmtMoney(saldoPendiente)}.`);
-        return;
-    }
-    body.monto = Math.round(monto * 100) / 100;
-    mostrarErrorAbonoAdmin(cuentaId, "");
+    const formulario = new FormData();
+    formulario.append("monto", (centavos / 100).toFixed(2));
+    formulario.append("metodo_pago", document.getElementById("carteraAbonoMetodo").value);
+    const comprobante = document.getElementById("carteraAbonoComprobante").files[0];
+    if (comprobante) formulario.append("comprobante", comprobante);
+    error.textContent = "";
     boton.disabled = true;
     try {
-        const data = await api("POST", `/cartera/${cuentaId}/abonos`, body);
+        const data = await api("POST", `/cartera/${cuentaId}/abonos`, formulario);
+        cerrarModalAbonoCarteraAdmin(false);
         toast(`Abono registrado · Saldo: $${fmtMoney(data.saldo_pendiente)}`, "success");
-        await verReciboAbonoAdmin(cuentaId, data.abono_id);
         await renderCartera();
+        document.querySelector(`[data-factura-id="${cuentaId}"]`)?.focus();
+        await verReciboAbonoAdmin(cuentaId, data.abono_id);
     } catch (e) {
-        mostrarErrorAbonoAdmin(cuentaId, e.message);
+        error.textContent = e.message;
         toast(e.message, "error");
     } finally {
         if (boton.isConnected) boton.disabled = false;
-    }
-}
-
-function actualizarDesgloseAbonoAdmin(cuentaId) {
-    const mixto = document.getElementById(`abonoMetodoAdmin-${cuentaId}`).value === "mixto";
-    document.getElementById(`abonoDesglose-${cuentaId}`).classList.toggle("hidden", !mixto);
-    document.getElementById(`abonoMontoAdmin-${cuentaId}`).readOnly = mixto;
-    mostrarErrorAbonoAdmin(cuentaId, "");
-    if (mixto) actualizarTotalMixtoAdmin(cuentaId);
-}
-
-function actualizarTotalMixtoAdmin(cuentaId) {
-    const valoresIngresados = ["Efectivo", "Tarjeta", "Transferencia"].map(medio => {
-        const valor = document.getElementById(`abono${medio}-${cuentaId}`).value.trim();
-        return valor === "" ? 0 : Number(valor);
-    });
-    const montoInput = document.getElementById(`abonoMontoAdmin-${cuentaId}`);
-    if (valoresIngresados.some(valor => !Number.isFinite(valor) || valor < 0)) {
-        montoInput.value = "";
-        mostrarErrorAbonoAdmin(cuentaId, "Los importes del desglose deben ser números iguales o mayores que cero.");
-        return;
-    }
-    const valores = valoresIngresados.map(valor => Math.round(valor * 100) / 100);
-    const total = Math.round(valores.reduce((suma, valor) => suma + valor, 0) * 100) / 100;
-    montoInput.value = total ? total.toFixed(2) : "";
-    mostrarErrorAbonoAdmin(cuentaId, "");
-    if (total > Number(montoInput.max)) {
-        mostrarErrorAbonoAdmin(cuentaId, `El total no puede superar el saldo pendiente de $${fmtMoney(Number(montoInput.max))}.`);
     }
 }
 
@@ -1487,7 +2221,7 @@ async function guardarCuotasAdmin(event) {
     }));
     try {
         await api("PUT", `/cartera/${_carteraCuentaEditar}/cuotas`, { cuotas });
-        cerrarDocumentoCartera("modalCuotasOverlay");
+        cerrarDocumentoAdmin("modalCuotasOverlay");
         toast("Plan de cuotas actualizado sin cambiar el saldo", "success");
         await renderCartera();
     } catch (e) {
@@ -1510,7 +2244,7 @@ async function verReciboAbonoAdmin(cuentaId, abonoId) {
             <h2 style="text-align:center;margin:0 0 4px;">COMPROBANTE DE ABONO</h2>
             <p style="text-align:center;margin:0 0 18px;">Recibo #${Number(abono.abono_id)}</p>
             <p><strong>Cliente:</strong> ${esc(abono.cliente_nombre)}</p>
-            <p><strong>Documento:</strong> ${esc(abono.cliente_documento)}</p>
+            <p><strong>Número de cliente:</strong> ${Number(abono.cliente_numero)}</p>
             <p><strong>Cuenta:</strong> ${origen}</p>
             <p><strong>Fecha:</strong> ${esc(abono.fecha)}</p>
             <p><strong>Recibido por:</strong> ${esc(abono.cajero)}</p>
@@ -1530,6 +2264,48 @@ async function verReciboAbonoAdmin(cuentaId, abonoId) {
     }
 }
 
+async function verComprobanteAbonoAdmin(cuentaId, abonoId) {
+    const ventana = window.open("about:blank", "_blank");
+    if (ventana) ventana.opener = null;
+    try {
+        const respuesta = await fetch(`${API}/cartera/${cuentaId}/abonos/${abonoId}/comprobante`, {
+            headers: { Authorization: `Bearer ${_token}` },
+        });
+        if (respuesta.status === 401) {
+            if (ventana) ventana.close();
+            toast("Sesión expirada, inicia sesión nuevamente", "error");
+            setTimeout(() => doLogout(true), 1500);
+            return;
+        }
+        if (!respuesta.ok) {
+            const error = await respuesta.json();
+            throw new Error(error.error || `Error ${respuesta.status}`);
+        }
+        const url = URL.createObjectURL(await respuesta.blob());
+        if (ventana) {
+            ventana.location.replace(url);
+        } else {
+            const enlace = document.createElement("a");
+            enlace.href = url;
+            const tipo = respuesta.headers.get("Content-Type")?.split(";")[0];
+            const extension = {
+                "application/pdf": ".pdf",
+                "image/png": ".png",
+                "image/jpeg": ".jpg",
+                "image/webp": ".webp",
+            }[tipo] || "";
+            enlace.download = `comprobante-abono-${abonoId}${extension}`;
+            document.body.appendChild(enlace);
+            enlace.click();
+            enlace.remove();
+        }
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) {
+        if (ventana) ventana.close();
+        toast(e.message, "error");
+    }
+}
+
 function verEstadoCuentaAdmin(clienteId) {
     const cuentas = _carteraCuentas.filter(c => Number(c.cliente_id) === clienteId);
     if (!cuentas.length) return;
@@ -1540,7 +2316,7 @@ function verEstadoCuentaAdmin(clienteId) {
     document.getElementById("estadoCuentaContenido").innerHTML = `
       <div class="print-document" style="font-family:Arial,sans-serif;color:#111;">
         <h2 style="margin:0 0 4px;">ESTADO DE CUENTA</h2>
-        <p><strong>Cliente:</strong> ${esc(cliente.cliente_nombre)} · <strong>Documento:</strong> ${esc(cliente.cliente_documento)}</p>
+        <p><strong>Cliente:</strong> ${esc(cliente.cliente_nombre)} · <strong>Número:</strong> ${Number(cliente.cliente_numero)}</p>
         <p><strong>Fecha de consulta:</strong> ${hoyCarteraISO()}</p>
         <div style="display:flex;gap:24px;border-top:1px solid #aaa;border-bottom:1px solid #aaa;padding:8px 0;">
           <span>Saldo inicial: <strong>$${fmtMoney(inicial)}</strong></span>
@@ -1559,19 +2335,22 @@ function verEstadoCuentaAdmin(clienteId) {
     document.getElementById("modalEstadoCuentaOverlay").classList.remove("hidden");
 }
 
-function cerrarDocumentoCartera(overlayId) {
+function cerrarDocumentoAdmin(overlayId) {
     const overlay = document.getElementById(overlayId);
     overlay.classList.add("hidden");
     overlay.classList.remove("print-document-overlay");
     document.body.classList.remove("printing-document");
 }
 
-function imprimirDocumentoCartera(overlayId) {
+function imprimirDocumentoAdmin(overlayId, tituloDocumento = null) {
+    const tituloAnterior = document.title;
     document.getElementById(overlayId).classList.add("print-document-overlay");
     document.body.classList.add("printing-document");
+    if (tituloDocumento) document.title = tituloDocumento;
     window.addEventListener("afterprint", () => {
         document.getElementById(overlayId).classList.remove("print-document-overlay");
         document.body.classList.remove("printing-document");
+        document.title = tituloAnterior;
     }, { once: true });
     window.print();
 }
@@ -1595,14 +2374,14 @@ async function renderClientes() {
         </div>
         <div class="table-wrap">
           <div class="table-toolbar">
-            <input class="inp" id="clientesBuscarAdmin" placeholder="Buscar por nombre, documento o teléfono…"
+            <input class="inp" id="clientesBuscarAdmin" placeholder="Buscar por nombre, número de cliente o teléfono…"
                    oninput="filtrarClientesAdmin(this.value)" style="max-width:340px;">
             <button class="btn btn-success btn-sm" onclick="abrirModalClienteAdmin()">+ Nuevo cliente</button>
           </div>
           <div id="clientesInfoAdmin" style="padding:0 12px 8px;color:var(--muted);font-size:.78rem;"></div>
           <table>
             <thead><tr>
-              <th>#</th><th>Nombre</th><th>Documento</th><th>Teléfono</th>
+              <th>N° cliente</th><th>Nombre</th><th>Teléfono</th>
               <th>Cuentas pendientes</th><th>Saldo pendiente</th><th>Acciones</th>
             </tr></thead>
             <tbody id="clientesTablaBody"></tbody>
@@ -1617,7 +2396,7 @@ async function renderClientes() {
 function filtrarClientesAdmin(consulta) {
     const termino = String(consulta || "").trim().toLocaleLowerCase();
     const clientes = _clientes.filter(cliente =>
-        [cliente.nombre, cliente.documento, cliente.telefono]
+        [cliente.numero_cliente, cliente.nombre, cliente.telefono]
             .some(valor => String(valor || "").toLocaleLowerCase().includes(termino))
     );
     const tbody = document.getElementById("clientesTablaBody");
@@ -1626,9 +2405,8 @@ function filtrarClientesAdmin(consulta) {
     info.textContent = `${clientes.length} de ${_clientes.length} cliente(s)`;
     tbody.innerHTML = clientes.length ? clientes.map(cliente => `
       <tr>
-        <td style="color:var(--muted);">${Number(cliente.id)}</td>
+        <td style="color:var(--muted);">${Number(cliente.numero_cliente)}</td>
         <td><strong>${esc(cliente.nombre)}</strong></td>
-        <td>${esc(cliente.documento)}</td>
         <td>${cliente.telefono ? esc(cliente.telefono) : "—"}</td>
         <td>${Number(cliente.cuentas_pendientes || 0)} / ${Number(cliente.cuentas || 0)}</td>
         <td><strong>$${fmtMoney(cliente.saldo_pendiente)}</strong></td>
@@ -1638,7 +2416,7 @@ function filtrarClientesAdmin(consulta) {
             ${Number(cliente.cuentas) ? `<button class="btn btn-ghost btn-sm" onclick="abrirEstadoCuentaClienteAdmin(${Number(cliente.id)})" title="Ver estado de cuenta">📄</button>` : ""}
           </div>
         </td>
-      </tr>`).join("") : `<tr><td colspan="7">${emptyState(termino ? "No se encontraron clientes" : "Aún no hay clientes registrados")}</td></tr>`;
+      </tr>`).join("") : `<tr><td colspan="6">${emptyState(termino ? "No se encontraron clientes" : "Aún no hay clientes registrados")}</td></tr>`;
 }
 
 function abrirModalClienteAdmin(id = null) {
@@ -1652,10 +2430,12 @@ function abrirModalClienteAdmin(id = null) {
         titulo.textContent = "Editar cliente";
         document.getElementById("clienteIdAdmin").value = cliente.id;
         document.getElementById("clienteNombreAdmin").value = cliente.nombre;
-        document.getElementById("clienteDocumentoAdmin").value = cliente.documento;
+        document.getElementById("clienteNumeroAsignadoAdmin").textContent = `Número asignado: ${Number(cliente.numero_cliente)}`;
+        document.getElementById("clienteNumeroAsignadoAdmin").classList.remove("hidden");
         document.getElementById("clienteTelefonoAdmin").value = cliente.telefono || "";
     } else {
         titulo.textContent = "Nuevo cliente";
+        document.getElementById("clienteNumeroAsignadoAdmin").classList.add("hidden");
     }
     document.getElementById("modalClienteOverlay").classList.remove("hidden");
     document.getElementById("clienteNombreAdmin").focus();
@@ -1671,13 +2451,15 @@ async function guardarClienteAdmin(event) {
     const boton = document.getElementById("btnGuardarClienteAdmin");
     const payload = {
         nombre: document.getElementById("clienteNombreAdmin").value.trim(),
-        documento: document.getElementById("clienteDocumentoAdmin").value.trim(),
         telefono: document.getElementById("clienteTelefonoAdmin").value.trim(),
     };
     boton.disabled = true;
     try {
-        await api(id ? "PUT" : "POST", id ? `/clientes/${id}` : "/clientes", payload);
-        toast(id ? "Cliente actualizado" : "Cliente creado", "success");
+        const respuesta = await api(id ? "PUT" : "POST", id ? `/clientes/${id}` : "/clientes", payload);
+        toast(
+            id ? "Cliente actualizado" : `Cliente creado · número asignado ${respuesta.numero_cliente}`,
+            "success",
+        );
         cerrarModalClienteAdmin();
         await renderClientes();
     } catch (e) {
@@ -1906,7 +2688,9 @@ async function api(method, path, body = null) {
         method,
         headers: { Authorization: `Bearer ${_token}` },
     };
-    if (body) {
+    if (body instanceof FormData) {
+        opts.body = body;
+    } else if (body) {
         opts.headers["Content-Type"] = "application/json";
         opts.body = JSON.stringify(body);
     }
@@ -1971,13 +2755,26 @@ function _actualizarDatalistCategorias(cats) {
     dl.innerHTML = cats.map(c => `<option value="${esc(c)}">`).join("");
 }
 
-// Escape cierra modales
+// Escape cierra modales y el drawer de cartera.
 document.addEventListener("keydown", e => {
-    const carteraDialogs = ["modalSaldoCarteraOverlay", "modalImportarCarteraOverlay"];
-    const abierta = carteraDialogs
+    const drawerAbierto = document.getElementById("carteraDrawerOverlay")?.classList.contains("is-open");
+    const adminDialogs = ["modalCotizacionPresupuestoOverlay", "carteraAbonoOverlay", "modalSaldoCarteraOverlay", "modalImportarCarteraOverlay"];
+    const abierta = adminDialogs
         .map(id => document.getElementById(id))
         .find(modal => modal && !modal.classList.contains("hidden"));
     if (e.key === "Escape") {
+        if (abierta?.id === "modalCotizacionPresupuestoOverlay") {
+            cerrarCotizacionPresupuestoAdmin();
+            return;
+        }
+        if (abierta?.id === "carteraAbonoOverlay") {
+            cerrarModalAbonoCarteraAdmin();
+            return;
+        }
+        if (drawerAbierto && !document.querySelector(".overlay:not(.hidden)")) {
+            cerrarDrawerCarteraAdmin();
+            return;
+        }
         if (abierta) cerrarModalCarteraAdmin(abierta.id);
         else ["modalProductoOverlay","modalClienteOverlay","modalUsuarioOverlay","confirmOverlay","modalVentaOverlay"]
             .forEach(id => document.getElementById(id)?.classList.add("hidden"));

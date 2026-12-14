@@ -1,0 +1,14 @@
+<!-- Modal Confirmación genérica -->
+<div id="confirmOverlay" class="overlay hidden" onclick="if(event.target===this) cerrarConfirm()">
+  <div class="modal sm">
+    <div class="modal-header">
+      <span class="modal-title" id="confirmTitulo">Confirmar</span>
+      <button class="btn-close" onclick="cerrarConfirm()">✕</button>
+    </div>
+    <p id="confirmMensaje" style="font-size:.85rem;color:var(--muted);margin-bottom:20px;"></p>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-ghost" onclick="cerrarConfirm()">Cancelar</button>
+      <button class="btn btn-danger" id="btnConfirmOk">Confirmar</button>
+    </div>
+  </div>
+</div>

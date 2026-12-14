@@ -1,12 +1,12 @@
 @echo off
 setlocal
-title Bonita POS — Servidor
+title Velo POS — Servidor
 color 0A
 cls
 
 echo.
 echo  =============================================
-echo    BONITA POS - Sistema de Punto de Venta
+echo    VELO POS - Sistema de Punto de Venta
 echo  =============================================
 echo.
 

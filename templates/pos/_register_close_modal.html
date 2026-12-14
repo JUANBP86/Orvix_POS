@@ -1,0 +1,24 @@
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: CIERRE DE CAJA
+════════════════════════════════════════════════════════════ -->
+<div id="cierreOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="cierreTitulo">
+  <div class="modal-box">
+    <div class="modal-header">
+      <span class="modal-title" id="cierreTitulo">🏦 Cierre del cajero</span>
+      <button id="btnCerrarModalCierre" class="btn-close" type="button" aria-label="Cerrar cierre de caja">✕</button>
+    </div>
+    <p id="cierreAlcance" style="font-size:.76rem;color:var(--muted);line-height:1.45;margin:-8px 0 12px;">
+      Se mostrarán y registrarán solo las ventas y los abonos atribuidos a tu usuario durante el día de hoy.
+    </p>
+    <div id="cierreResumen" style="margin-bottom:14px;"></div>
+    <textarea id="cierreNotas" placeholder="Notas del cierre (opcional)"
+              class="inp" rows="2" maxlength="1000" aria-label="Notas del cierre (opcional)"
+              style="resize:none;margin-bottom:12px;"></textarea>
+    <div style="display:flex;gap:8px;">
+      <button id="btnCancelarCierre" class="btn-limpiar" style="flex:1;margin:0;" type="button">Volver</button>
+      <button id="btnConfirmarCierre" class="btn-cobrar" style="flex:2;background:var(--warning);" type="button">
+        Registrar cierre y salir
+      </button>
+    </div>
+  </div>
+</div>

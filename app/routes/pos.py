@@ -36,19 +36,58 @@ import csv
 from datetime import date, datetime, timedelta
 import hashlib
 import io
+import json
 import math
+import os
 import re
 import unicodedata
-from flask import Blueprint, request, jsonify, Response, send_file
+import uuid
+from flask import Blueprint, current_app, request, jsonify, Response, send_file
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
-from psycopg.errors import UniqueViolation
 from zipfile import BadZipFile
 from ..database import get_db
 from ..auth import login_required, admin_required, generate_token, hash_pin
+from ..costing import (
+    CostingError,
+    aplicar_consumo_fifo,
+    costear_stock_sin_lote,
+    planear_consumo_fifo,
+    registrar_lote,
+    restaurar_lotes_venta,
+    trasladar_lotes_fifo,
+    validar_costo_tasa,
+)
 
 pos_bp = Blueprint("pos", __name__)
+MAX_COMPROBANTE_SIZE = 8 * 1024 * 1024
+COMPROBANTE_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _leer_comprobante_cartera(archivo):
+    extension = os.path.splitext(archivo.filename or "")[1].lower()
+    if extension not in COMPROBANTE_EXTENSIONS:
+        raise ValueError("El comprobante debe ser una imagen PNG, JPG o WEBP, o un PDF")
+    contenido = archivo.stream.read(MAX_COMPROBANTE_SIZE + 1)
+    if not contenido:
+        raise ValueError("El comprobante está vacío")
+    if len(contenido) > MAX_COMPROBANTE_SIZE:
+        raise ValueError("El comprobante no puede superar 8 MB")
+    firmas = {
+        ".pdf": contenido.startswith(b"%PDF-"),
+        ".png": contenido.startswith(b"\x89PNG\r\n\x1a\n"),
+        ".jpg": contenido.startswith(b"\xff\xd8\xff"),
+        ".jpeg": contenido.startswith(b"\xff\xd8\xff"),
+        ".webp": len(contenido) >= 12 and contenido[:4] == b"RIFF" and contenido[8:12] == b"WEBP",
+    }
+    if not firmas[extension]:
+        raise ValueError("El contenido no coincide con la extensión del comprobante")
+    return extension, contenido
+
+
+def _ruta_comprobante_cartera():
+    return os.path.join(current_app.instance_path, "uploads", "cartera")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -116,7 +155,6 @@ def producto_por_barcode(codigo: str):
     with db.cursor() as cur:
         cur.execute(
             """SELECT p.id, p.codigo_barras, p.referencia, p.nombre,
-                      p.talla, p.color,
                       COALESCE(c.nombre, '') AS categoria,
                       p.precio_detal, p.precio_mayoreo,
                       p.cantidad_minima_mayoreo,
@@ -135,6 +173,33 @@ def producto_por_barcode(codigo: str):
         return jsonify({"error": "Sin stock disponible", "producto": dict(prod)}), 409
 
     return jsonify(dict(prod))
+
+
+@pos_bp.route("/productos/resumen", methods=["GET"])
+@login_required
+def resumen_productos():
+    db = get_db()
+    with db.cursor() as cur:
+        cur.execute(
+            """SELECT COUNT(*) AS total,
+                      COUNT(*) FILTER (WHERE p.activo = TRUE) AS activos,
+                      COUNT(*) FILTER (WHERE p.activo = FALSE) AS inactivos
+               FROM productos p"""
+        )
+        resumen = cur.fetchone()
+        cur.execute(
+            """SELECT COALESCE(c.nombre, 'Sin categoría') AS categoria,
+                      COUNT(p.id) AS total
+               FROM productos p
+               LEFT JOIN categorias c ON c.id = p.categoria_id
+               GROUP BY c.nombre
+               ORDER BY total DESC, categoria ASC"""
+        )
+        categorias = cur.fetchall()
+    return jsonify({
+        "resumen": dict(resumen),
+        "categorias": [dict(c) for c in categorias],
+    })
 
 
 @pos_bp.route("/productos", methods=["GET"])
@@ -166,10 +231,9 @@ def listar_productos():
     with db.cursor() as cur:
         cur.execute(
             f"""SELECT p.id, p.codigo_barras, p.referencia, p.nombre,
-                       p.talla, p.color,
                        COALESCE(c.nombre,'') AS categoria,
                        p.precio_detal, p.precio_mayoreo,
-                       p.cantidad_minima_mayoreo, p.costo,
+                       p.cantidad_minima_mayoreo, p.costo, p.tasa_cambio_cop,
                        p.stock_actual, p.stock_minimo, p.unidad, p.activo
                 FROM   productos p
                 LEFT JOIN categorias c ON c.id = p.categoria_id
@@ -182,6 +246,424 @@ def listar_productos():
     return jsonify([dict(r) for r in rows])
 
 
+def _leer_archivo_productos(file):
+    filename = (file.filename or "").lower()
+    contenido = file.read()
+    if not contenido:
+        raise ValueError("El archivo está vacío")
+    if filename.endswith(".csv"):
+        texto = contenido.decode("utf-8-sig")
+        import_rows = list(csv.DictReader(io.StringIO(texto)))
+        return import_rows
+    if filename.endswith(".xlsx"):
+        libro = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
+        hoja = libro.active
+        encabezados = [str(v.value).strip().lower() if v.value is not None else "" for v in next(hoja.iter_rows())]
+        return [
+            dict(zip(encabezados, [celda.value for celda in fila]))
+            for fila in hoja.iter_rows(min_row=2)
+        ]
+    raise ValueError("Formato no válido. Usa CSV o XLSX")
+
+
+def _normalizar_fila_producto(fila, numero_fila):
+    aliases = {
+        "codigo_barras": ("codigo_barras", "codigo", "barcode"),
+        "nombre": ("nombre", "producto"),
+        "referencia": ("referencia",),
+        "categoria": ("categoria", "categoría"),
+        "descripcion": ("descripcion", "descripción"),
+        "precio_detal": ("precio_detal", "precio", "precio detallado"),
+        "precio_mayoreo": ("precio_mayoreo", "mayoreo"),
+        "cantidad_minima_mayoreo": ("cantidad_minima_mayoreo", "minimo mayoreo", "mínimo mayoreo"),
+        "costo": ("costo_cny", "costo"),
+        "tasa_cambio_cop": ("tasa_cambio_cop", "tasa_cny_cop", "tasa cambio"),
+        "stock_inicial": ("stock_inicial", "stock"),
+        "stock_minimo": ("stock_minimo", "stock mínimo"),
+        "unidad": ("unidad",),
+    }
+    normalizada = {}
+    for campo, claves in aliases.items():
+        for clave in claves:
+            if clave in fila and fila[clave] not in (None, ""):
+                normalizada[campo] = fila[clave]
+                break
+    codigo = str(normalizada.get("codigo_barras") or "").strip()
+    nombre = str(normalizada.get("nombre") or "").strip()
+    if not codigo:
+        raise ValueError(f"Fila {numero_fila}: codigo_barras es obligatorio")
+    if not nombre:
+        raise ValueError(f"Fila {numero_fila}: nombre es obligatorio")
+    try:
+        precio_detal = round(float(normalizada.get("precio_detal", 0)), 2)
+        precio_mayoreo = round(float(normalizada.get("precio_mayoreo", precio_detal)), 2)
+        costo = round(float(normalizada.get("costo", 0)), 4)
+        tasa_cambio = round(float(normalizada.get("tasa_cambio_cop", 0)), 4)
+        stock_inicial = int(normalizada.get("stock_inicial", 0))
+        stock_minimo = int(normalizada.get("stock_minimo", 2))
+        cantidad_minima = int(normalizada.get("cantidad_minima_mayoreo", 6))
+    except (TypeError, ValueError):
+        raise ValueError(f"Fila {numero_fila}: precios, stock o cantidades deben ser numéricos")
+    if not all(math.isfinite(valor) for valor in (precio_detal, precio_mayoreo, costo, tasa_cambio)):
+        raise ValueError(f"Fila {numero_fila}: precios, costo y tasa deben ser finitos")
+    if precio_detal < 0 or precio_mayoreo < 0 or costo < 0 or tasa_cambio < 0:
+        raise ValueError(f"Fila {numero_fila}: precios y costo no pueden ser negativos")
+    if stock_inicial < 0 or stock_minimo < 0 or cantidad_minima < 1:
+        raise ValueError(f"Fila {numero_fila}: stock y cantidad mínima deben ser válidos")
+    if costo > 0 or tasa_cambio > 0 or stock_inicial > 0:
+        try:
+            validar_costo_tasa(costo, tasa_cambio)
+        except CostingError as error:
+            raise ValueError(f"Fila {numero_fila}: {error}")
+    return {
+        "codigo_barras": codigo,
+        "nombre": nombre,
+        "referencia": str(normalizada.get("referencia") or "").strip() or None,
+        "categoria": str(normalizada.get("categoria") or "").strip() or None,
+        "descripcion": str(normalizada.get("descripcion") or "").strip() or None,
+        "precio_detal": precio_detal,
+        "precio_mayoreo": precio_mayoreo,
+        "cantidad_minima_mayoreo": cantidad_minima,
+        "costo": costo,
+        "tasa_cambio_cop": tasa_cambio,
+        "stock_inicial": stock_inicial,
+        "stock_minimo": stock_minimo,
+        "unidad": str(normalizada.get("unidad") or "und").strip(),
+    }
+
+
+@pos_bp.route("/productos/importar/previsualizar", methods=["POST"])
+@login_required
+@admin_required
+def previsualizar_importacion_productos():
+    archivo = request.files.get("archivo")
+    if not archivo:
+        return jsonify({"error": "Adjunta un archivo CSV o XLSX"}), 400
+    try:
+        filas = _leer_archivo_productos(archivo)
+    except (UnicodeDecodeError, InvalidFileException, ValueError, BadZipFile) as error:
+        return jsonify({"error": str(error)}), 400
+    if not filas:
+        return jsonify({"error": "El archivo no contiene filas"}), 400
+
+    validas = []
+    errores = []
+    codigos_vistos = set()
+    db = get_db()
+    with db.cursor() as cur:
+        for indice, fila in enumerate(filas, start=2):
+            try:
+                producto = _normalizar_fila_producto(
+                    {str(k).strip().lower(): v for k, v in fila.items() if k is not None},
+                    indice,
+                )
+                if producto["codigo_barras"] in codigos_vistos:
+                    raise ValueError(f"Fila {indice}: código_barras duplicado dentro del archivo")
+                codigos_vistos.add(producto["codigo_barras"])
+                cur.execute("SELECT id FROM productos WHERE codigo_barras = %s", (producto["codigo_barras"],))
+                if cur.fetchone():
+                    raise ValueError(f"Fila {indice}: el código {producto['codigo_barras']} ya existe")
+                validas.append(producto)
+            except ValueError as error:
+                errores.append({"fila": indice, "error": str(error)})
+    return jsonify({
+        "validas": validas,
+        "errores": errores,
+        "total_validas": len(validas),
+        "total_errores": len(errores),
+    })
+
+
+@pos_bp.route("/productos/importar", methods=["POST"])
+@login_required
+@admin_required
+def importar_productos():
+    archivo = request.files.get("archivo")
+    if not archivo:
+        return jsonify({"error": "Adjunta un archivo CSV o XLSX"}), 400
+    try:
+        filas = _leer_archivo_productos(archivo)
+    except (UnicodeDecodeError, InvalidFileException, ValueError, BadZipFile) as error:
+        return jsonify({"error": str(error)}), 400
+
+    db = get_db()
+    insertados = 0
+    errores = []
+    codigos_vistos = set()
+    try:
+        with db.cursor() as cur:
+            cur.execute("SELECT id FROM bodegas WHERE principal = TRUE")
+            bodega = cur.fetchone()
+            if not bodega:
+                raise ValueError("No existe la bodega Principal")
+            for indice, fila in enumerate(filas, start=2):
+                try:
+                    producto = _normalizar_fila_producto(
+                        {str(k).strip().lower(): v for k, v in fila.items() if k is not None},
+                        indice,
+                    )
+                    if producto["codigo_barras"] in codigos_vistos:
+                        raise ValueError(f"Fila {indice}: código_barras duplicado dentro del archivo")
+                    codigos_vistos.add(producto["codigo_barras"])
+                    cur.execute("SELECT id FROM productos WHERE codigo_barras = %s", (producto["codigo_barras"],))
+                    if cur.fetchone():
+                        raise ValueError(f"Fila {indice}: el código {producto['codigo_barras']} ya existe")
+                    categoria_id = _resolver_categoria(cur, producto["categoria"])
+                    cur.execute(
+                        """INSERT INTO productos
+                           (codigo_barras, referencia, nombre, descripcion, categoria_id,
+                            precio_detal, precio_mayoreo, cantidad_minima_mayoreo, costo, tasa_cambio_cop,
+                            stock_actual, stock_minimo, unidad)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                           RETURNING id""",
+                        (
+                            producto["codigo_barras"], producto["referencia"], producto["nombre"],
+                            producto["descripcion"], categoria_id, producto["precio_detal"],
+                            producto["precio_mayoreo"], producto["cantidad_minima_mayoreo"],
+                            producto["costo"], producto["tasa_cambio_cop"], producto["stock_inicial"],
+                            producto["stock_minimo"], producto["unidad"],
+                        ),
+                    )
+                    producto_id = cur.fetchone()["id"]
+                    cur.execute(
+                        """INSERT INTO inventario_bodegas(producto_id, bodega_id, stock)
+                           VALUES (%s,%s,%s)
+                           ON CONFLICT (producto_id, bodega_id)
+                           DO UPDATE SET stock = EXCLUDED.stock, actualizado_en = NOW()""",
+                        (producto_id, bodega["id"], producto["stock_inicial"]),
+                    )
+                    if producto["stock_inicial"] > 0:
+                        registrar_lote(
+                            cur, producto_id, bodega["id"], producto["stock_inicial"],
+                            producto["costo"], producto["tasa_cambio_cop"], request.user_id,
+                            referencia="Stock inicial importado",
+                        )
+                    insertados += 1
+                except ValueError as error:
+                    errores.append({"fila": indice, "error": str(error)})
+        db.commit()
+    except ValueError as error:
+        db.rollback()
+        return jsonify({"error": str(error)}), 400
+    return jsonify({"message": f"{insertados} producto(s) importado(s)", "insertados": insertados, "errores": errores})
+
+
+@pos_bp.route("/bodegas", methods=["GET"])
+@login_required
+def listar_bodegas():
+    db = get_db()
+    with db.cursor() as cur:
+        cur.execute(
+            """SELECT b.*,
+                      COALESCE(SUM(ib.stock),0) AS unidades
+               FROM bodegas b
+               LEFT JOIN inventario_bodegas ib ON ib.bodega_id = b.id
+               GROUP BY b.id
+               ORDER BY b.principal DESC, b.nombre"""
+        )
+        bodegas = cur.fetchall()
+    return jsonify({"bodegas": [dict(b) for b in bodegas]})
+
+
+@pos_bp.route("/bodegas", methods=["POST"])
+@login_required
+@admin_required
+def crear_bodega():
+    d = request.get_json(silent=True) or {}
+    codigo = str(d.get("codigo") or "").strip().upper()
+    nombre = str(d.get("nombre") or "").strip()
+    principal = bool(d.get("principal", False))
+    if not codigo or not nombre:
+        return jsonify({"error": "Código y nombre son obligatorios"}), 400
+    db = get_db()
+    with db.cursor() as cur:
+        if principal:
+            cur.execute("UPDATE bodegas SET principal = FALSE")
+        cur.execute(
+            """INSERT INTO bodegas(codigo,nombre,principal,activa)
+               VALUES (%s,%s,%s,TRUE)
+               RETURNING id""",
+            (codigo, nombre, principal),
+        )
+        bodega_id = cur.fetchone()["id"]
+    db.commit()
+    return jsonify({"id": bodega_id, "message": "Bodega creada"}), 201
+
+
+@pos_bp.route("/bodegas/<int:bodega_id>", methods=["PUT"])
+@login_required
+@admin_required
+def editar_bodega(bodega_id):
+    d = request.get_json(silent=True) or {}
+    db = get_db()
+    with db.cursor() as cur:
+        cur.execute("SELECT id FROM bodegas WHERE id=%s", (bodega_id,))
+        if not cur.fetchone():
+            return jsonify({"error": "Bodega no encontrada"}), 404
+        if "principal" in d and bool(d["principal"]):
+            cur.execute("UPDATE bodegas SET principal=FALSE")
+        campos = []
+        valores = []
+        if "codigo" in d:
+            campos.append("codigo=%s"); valores.append(str(d["codigo"]).strip().upper())
+        if "nombre" in d:
+            campos.append("nombre=%s"); valores.append(str(d["nombre"]).strip())
+        if "principal" in d:
+            campos.append("principal=%s"); valores.append(bool(d["principal"]))
+        if "activa" in d:
+            campos.append("activa=%s"); valores.append(bool(d["activa"]))
+        if not campos:
+            return jsonify({"error": "Sin campos para actualizar"}), 400
+        valores.append(bodega_id)
+        cur.execute(f"UPDATE bodegas SET {','.join(campos)} WHERE id=%s", valores)
+    db.commit()
+    return jsonify({"message": "Bodega actualizada"})
+
+
+@pos_bp.route("/inventario/movimientos", methods=["POST"])
+@login_required
+@admin_required
+def registrar_movimiento_inventario():
+    d = request.get_json(silent=True) or {}
+    tipo = d.get("tipo")
+    try:
+        producto_id = int(d["producto_id"])
+        cantidad = int(d["cantidad"])
+        origen_id = int(d["bodega_origen_id"]) if d.get("bodega_origen_id") else None
+        destino_id = int(d["bodega_destino_id"]) if d.get("bodega_destino_id") else None
+    except (KeyError, TypeError, ValueError):
+        return jsonify({"error": "Datos del movimiento inválidos"}), 400
+    if tipo not in ("entrada", "salida", "traslado", "ajuste") or cantidad < 0:
+        return jsonify({"error": "Tipo o cantidad inválidos"}), 400
+    if tipo != "ajuste" and cantidad == 0:
+        return jsonify({"error": "Tipo o cantidad inválidos"}), 400
+
+    db = get_db()
+    try:
+        with db.cursor() as cur:
+            cur.execute("SELECT stock_actual FROM productos WHERE id=%s FOR UPDATE", (producto_id,))
+            producto = cur.fetchone()
+            if not producto:
+                return jsonify({"error": "Producto no encontrado"}), 404
+
+            costo_cny = d.get("costo_cny")
+            tasa_cambio = d.get("tasa_cambio_cop")
+            cantidad_movimiento = cantidad
+
+            if tipo == "traslado":
+                if not origen_id or not destino_id or origen_id == destino_id:
+                    raise ValueError("Selecciona dos bodegas diferentes")
+                cur.execute(
+                    "SELECT stock FROM inventario_bodegas WHERE producto_id=%s AND bodega_id=%s FOR UPDATE",
+                    (producto_id, origen_id),
+                )
+                origen = cur.fetchone()
+                if not origen or origen["stock"] < cantidad:
+                    raise ValueError("Stock insuficiente en la bodega origen")
+                trasladar_lotes_fifo(
+                    cur, producto_id, origen_id, destino_id, cantidad, request.user_id,
+                )
+                cur.execute(
+                    "UPDATE inventario_bodegas SET stock=stock-%s, actualizado_en=NOW() WHERE producto_id=%s AND bodega_id=%s",
+                    (cantidad, producto_id, origen_id),
+                )
+                cur.execute(
+                    """INSERT INTO inventario_bodegas(producto_id,bodega_id,stock)
+                       VALUES (%s,%s,%s)
+                       ON CONFLICT (producto_id,bodega_id)
+                       DO UPDATE SET stock=inventario_bodegas.stock+%s, actualizado_en=NOW()""",
+                    (producto_id, destino_id, cantidad, cantidad),
+                )
+            elif tipo == "entrada":
+                if not destino_id:
+                    raise ValueError("Selecciona la bodega destino")
+                try:
+                    costo_cny, tasa_cambio = validar_costo_tasa(costo_cny, tasa_cambio)
+                except CostingError as error:
+                    raise ValueError(str(error))
+                registrar_lote(
+                    cur, producto_id, destino_id, cantidad, costo_cny, tasa_cambio,
+                    request.user_id, referencia=str(d.get("referencia") or "").strip() or "Entrada de inventario",
+                )
+                cur.execute(
+                    """INSERT INTO inventario_bodegas(producto_id,bodega_id,stock)
+                       VALUES (%s,%s,%s)
+                       ON CONFLICT (producto_id,bodega_id)
+                       DO UPDATE SET stock=inventario_bodegas.stock+%s, actualizado_en=NOW()""",
+                    (producto_id, destino_id, cantidad, cantidad),
+                )
+                cur.execute("UPDATE productos SET stock_actual=stock_actual+%s, actualizado_en=NOW() WHERE id=%s", (cantidad, producto_id))
+            elif tipo == "salida":
+                if not origen_id:
+                    raise ValueError("Selecciona la bodega origen")
+                cur.execute(
+                    "SELECT stock FROM inventario_bodegas WHERE producto_id=%s AND bodega_id=%s FOR UPDATE",
+                    (producto_id, origen_id),
+                )
+                origen = cur.fetchone()
+                if not origen or origen["stock"] < cantidad:
+                    raise ValueError("Stock insuficiente en la bodega")
+                plan = planear_consumo_fifo(cur, producto_id, origen_id, cantidad)
+                aplicar_consumo_fifo(cur, plan)
+                cur.execute(
+                    "UPDATE inventario_bodegas SET stock=stock-%s, actualizado_en=NOW() WHERE producto_id=%s AND bodega_id=%s",
+                    (cantidad, producto_id, origen_id),
+                )
+                cur.execute("UPDATE productos SET stock_actual=stock_actual-%s, actualizado_en=NOW() WHERE id=%s", (cantidad, producto_id))
+            elif tipo == "ajuste":
+                if not destino_id:
+                    raise ValueError("Selecciona la bodega")
+                cur.execute(
+                    """SELECT stock FROM inventario_bodegas
+                       WHERE producto_id=%s AND bodega_id=%s FOR UPDATE""",
+                    (producto_id, destino_id),
+                )
+                actual = cur.fetchone()
+                stock_actual_bodega = int(actual["stock"]) if actual else 0
+                diferencia = cantidad - stock_actual_bodega
+                if diferencia == 0:
+                    raise ValueError("El stock ya tiene esa cantidad")
+                cantidad_movimiento = abs(diferencia)
+                if diferencia > 0:
+                    try:
+                        costo_cny, tasa_cambio = validar_costo_tasa(costo_cny, tasa_cambio)
+                    except CostingError as error:
+                        raise ValueError(str(error))
+                    registrar_lote(
+                        cur, producto_id, destino_id, diferencia, costo_cny, tasa_cambio,
+                        request.user_id, referencia="Ajuste positivo de inventario",
+                    )
+                elif diferencia < 0:
+                    plan = planear_consumo_fifo(cur, producto_id, destino_id, -diferencia)
+                    aplicar_consumo_fifo(cur, plan)
+                cur.execute(
+                    """INSERT INTO inventario_bodegas(producto_id,bodega_id,stock)
+                       VALUES (%s,%s,%s)
+                       ON CONFLICT (producto_id,bodega_id)
+                       DO UPDATE SET stock=%s, actualizado_en=NOW()""",
+                    (producto_id, destino_id, cantidad, cantidad),
+                )
+                cur.execute(
+                    "UPDATE productos SET stock_actual=(SELECT COALESCE(SUM(stock),0) FROM inventario_bodegas WHERE producto_id=%s), actualizado_en=NOW() WHERE id=%s",
+                    (producto_id, producto_id),
+                )
+            cur.execute(
+                """INSERT INTO movimientos_inventario
+                   (tipo,bodega_origen_id,bodega_destino_id,usuario_id,producto_id,cantidad,referencia,notas)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (
+                tipo, origen_id, destino_id, request.user_id, producto_id, cantidad_movimiento,
+                    str(d.get("referencia") or "").strip() or None,
+                    str(d.get("notas") or "").strip() or None,
+                ),
+            )
+        db.commit()
+    except ValueError as error:
+        db.rollback()
+        return jsonify({"error": str(error)}), 400
+    return jsonify({"message": "Movimiento registrado"})
+
+
 @pos_bp.route("/productos", methods=["POST"])
 @login_required
 @admin_required
@@ -191,37 +673,58 @@ def crear_producto():
     if not all(d.get(k) for k in requeridos):
         return jsonify({"error": f"Campos requeridos: {', '.join(requeridos)}"}), 400
 
-    db = get_db()
-    with db.cursor() as cur:
-        # Resolver/crear categoría
-        categoria_id = _resolver_categoria(cur, d.get("categoria"))
+    try:
+        stock_inicial = int(d.get("stock_actual", 0))
+        costo_cny = float(d.get("costo", 0))
+        tasa_cambio = float(d.get("tasa_cambio_cop", 0))
+        if (
+            stock_inicial < 0 or costo_cny < 0 or tasa_cambio < 0
+            or not math.isfinite(costo_cny) or not math.isfinite(tasa_cambio)
+        ):
+            raise ValueError("Costo, tasa o stock inválidos")
+        if costo_cny > 0 or tasa_cambio > 0 or stock_inicial > 0:
+            costo_cny, tasa_cambio = validar_costo_tasa(costo_cny, tasa_cambio)
+    except (TypeError, ValueError, CostingError) as error:
+        return jsonify({"error": str(error)}), 400
 
-        cur.execute(
-            """INSERT INTO productos
-                   (codigo_barras, referencia, nombre, descripcion, categoria_id,
-                    talla, color, precio_detal, precio_mayoreo,
-                    cantidad_minima_mayoreo, costo, stock_actual, stock_minimo, unidad)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-               RETURNING id""",
-            (
-                d["codigo_barras"],
-                d.get("referencia"),
-                d["nombre"],
-                d.get("descripcion"),
-                categoria_id,
-                d.get("talla"),
-                d.get("color"),
-                float(d["precio_detal"]),
-                float(d.get("precio_mayoreo", d["precio_detal"])),
-                int(d.get("cantidad_minima_mayoreo", 6)),
-                float(d.get("costo", 0)),
-                int(d.get("stock_actual", 0)),
-                int(d.get("stock_minimo", 2)),
-                d.get("unidad", "und"),
-            ),
-        )
-        nuevo_id = cur.fetchone()["id"]
-    db.commit()
+    db = get_db()
+    try:
+        with db.cursor() as cur:
+            cur.execute("SELECT id FROM bodegas WHERE principal=TRUE")
+            bodega = cur.fetchone()
+            if not bodega:
+                raise ValueError("No existe la bodega Principal")
+            categoria_id = _resolver_categoria(cur, d.get("categoria"))
+            cur.execute(
+                """INSERT INTO productos
+                       (codigo_barras, referencia, nombre, descripcion, categoria_id,
+                        precio_detal, precio_mayoreo, cantidad_minima_mayoreo,
+                        costo, tasa_cambio_cop, stock_actual, stock_minimo, unidad)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   RETURNING id""",
+                (
+                    d["codigo_barras"], d.get("referencia"), d["nombre"], d.get("descripcion"),
+                    categoria_id, float(d["precio_detal"]),
+                    float(d.get("precio_mayoreo", d["precio_detal"])),
+                    int(d.get("cantidad_minima_mayoreo", 6)), costo_cny, tasa_cambio,
+                    stock_inicial, int(d.get("stock_minimo", 2)), d.get("unidad", "und"),
+                ),
+            )
+            nuevo_id = cur.fetchone()["id"]
+            cur.execute(
+                """INSERT INTO inventario_bodegas(producto_id, bodega_id, stock)
+                   VALUES (%s,%s,%s)""",
+                (nuevo_id, bodega["id"], stock_inicial),
+            )
+            if stock_inicial:
+                registrar_lote(
+                    cur, nuevo_id, bodega["id"], stock_inicial, costo_cny, tasa_cambio,
+                    request.user_id, referencia="Stock inicial",
+                )
+        db.commit()
+    except (ValueError, CostingError) as error:
+        db.rollback()
+        return jsonify({"error": str(error)}), 400
     return jsonify({"id": nuevo_id, "message": "Producto creado"}), 201
 
 
@@ -230,42 +733,65 @@ def crear_producto():
 @admin_required
 def editar_producto(prod_id: int):
     d  = request.get_json(silent=True) or {}
+    if "stock_actual" in d:
+        return jsonify({"error": "El stock debe modificarse mediante movimientos de inventario"}), 400
+    try:
+        costo_cny = float(d["costo"]) if "costo" in d else None
+        tasa_cambio = float(d["tasa_cambio_cop"]) if "tasa_cambio_cop" in d else None
+        if costo_cny is not None or tasa_cambio is not None:
+            costo_cny = float(costo_cny or 0)
+            tasa_cambio = float(tasa_cambio or 0)
+            if (
+                costo_cny < 0 or tasa_cambio < 0
+                or not math.isfinite(costo_cny) or not math.isfinite(tasa_cambio)
+            ):
+                raise ValueError("Costo o tasa inválidos")
+            if costo_cny > 0 or tasa_cambio > 0:
+                costo_cny, tasa_cambio = validar_costo_tasa(costo_cny, tasa_cambio)
+    except (TypeError, ValueError, CostingError) as error:
+        return jsonify({"error": str(error)}), 400
     db = get_db()
-    with db.cursor() as cur:
-        cur.execute("SELECT id FROM productos WHERE id = %s", (prod_id,))
-        if not cur.fetchone():
-            return jsonify({"error": "Producto no encontrado"}), 404
-
-        categoria_id = _resolver_categoria(cur, d.get("categoria")) if "categoria" in d else None
-
-        # Construir SET dinámico solo con campos enviados
-        campos = {
-            "codigo_barras":           d.get("codigo_barras"),
-            "referencia":              d.get("referencia"),
-            "nombre":                  d.get("nombre"),
-            "descripcion":             d.get("descripcion"),
-            "categoria_id":            categoria_id,
-            "talla":                   d.get("talla"),
-            "color":                   d.get("color"),
-            "precio_detal":            d.get("precio_detal"),
-            "precio_mayoreo":          d.get("precio_mayoreo"),
-            "cantidad_minima_mayoreo": d.get("cantidad_minima_mayoreo"),
-            "costo":                   d.get("costo"),
-            "stock_actual":            d.get("stock_actual"),
-            "stock_minimo":            d.get("stock_minimo"),
-            "unidad":                  d.get("unidad"),
-            "activo":                  d.get("activo"),
-        }
-        set_clause, vals = _build_update(campos)
-        if not set_clause:
-            return jsonify({"error": "Sin campos para actualizar"}), 400
-
-        vals.append(prod_id)
-        cur.execute(
-            f"UPDATE productos SET {set_clause}, actualizado_en = NOW() WHERE id = %s",
-            vals,
-        )
-    db.commit()
+    try:
+        with db.cursor() as cur:
+            cur.execute("SELECT id FROM productos WHERE id = %s", (prod_id,))
+            if not cur.fetchone():
+                return jsonify({"error": "Producto no encontrado"}), 404
+            categoria_id = _resolver_categoria(cur, d.get("categoria")) if "categoria" in d else None
+            campos = {
+                "codigo_barras": d.get("codigo_barras"),
+                "referencia": d.get("referencia"),
+                "nombre": d.get("nombre"),
+                "descripcion": d.get("descripcion"),
+                "categoria_id": categoria_id,
+                "precio_detal": d.get("precio_detal"),
+                "precio_mayoreo": d.get("precio_mayoreo"),
+                "cantidad_minima_mayoreo": d.get("cantidad_minima_mayoreo"),
+                "costo": costo_cny,
+                "tasa_cambio_cop": tasa_cambio,
+                "stock_minimo": d.get("stock_minimo"),
+                "unidad": d.get("unidad"),
+                "activo": d.get("activo"),
+            }
+            set_clause, vals = _build_update(campos)
+            if not set_clause:
+                return jsonify({"error": "Sin campos para actualizar"}), 400
+            vals.append(prod_id)
+            cur.execute(
+                f"UPDATE productos SET {set_clause}, actualizado_en = NOW() WHERE id = %s",
+                vals,
+            )
+            if costo_cny is not None or tasa_cambio is not None:
+                cur.execute("SELECT id FROM bodegas WHERE principal=TRUE")
+                bodega = cur.fetchone()
+                if not bodega:
+                    raise ValueError("No existe la bodega Principal")
+                costear_stock_sin_lote(
+                    cur, prod_id, costo_cny or 0, tasa_cambio or 0, request.user_id,
+                )
+        db.commit()
+    except (ValueError, CostingError) as error:
+        db.rollback()
+        return jsonify({"error": str(error)}), 400
     return jsonify({"message": "Producto actualizado"})
 
 
@@ -297,7 +823,7 @@ def crear_venta():
       "tipo_pago":     "contado" | "credito",
       "metodo_pago":   "efectivo" | "tarjeta" | "transferencia" | "mixto",
       "monto_recibido": 50000,        // opcional, para calcular cambio
-      "cliente":       {"nombre": "...", "documento": "...", "telefono": "..."},
+      "cliente":       {"numero_cliente": 123, "nombre": "...", "telefono": "..."},
       "cuotas":        [{"monto": 50000, "fecha_vencimiento": "YYYY-MM-DD"}],
       "descuento":      0,            // descuento global sobre el subtotal
       "notas":          "...",
@@ -359,16 +885,23 @@ def crear_venta():
         return jsonify({"error": "Abono o cuotas inválidos"}), 400
     if tipo_pago == "credito":
         nombre_cliente = str(cliente_data.get("nombre") or "").strip()
-        documento_cliente = str(cliente_data.get("documento") or "").strip()
+        numero_cliente = str(cliente_data.get("numero_cliente") or "").strip()
         telefono_cliente = str(cliente_data.get("telefono") or "").strip()
-        if not nombre_cliente or not documento_cliente:
-            return jsonify({"error": "El nombre y documento del cliente son obligatorios para vender a crédito"}), 400
+        if not nombre_cliente:
+            return jsonify({"error": "El nombre del cliente es obligatorio para vender a crédito"}), 400
         if not telefono_cliente:
             return jsonify({"error": "El teléfono del cliente es obligatorio para vender a crédito"}), 400
-        if len(nombre_cliente) > 150 or len(documento_cliente) > 40:
-            return jsonify({"error": "El nombre o documento del cliente excede el máximo permitido"}), 400
+        if len(nombre_cliente) > 150:
+            return jsonify({"error": "El nombre del cliente excede el máximo permitido"}), 400
         if len(telefono_cliente) > 30:
             return jsonify({"error": "El teléfono del cliente excede el máximo permitido"}), 400
+        if numero_cliente:
+            try:
+                cliente_data["numero_cliente"] = int(numero_cliente)
+                if not 0 < cliente_data["numero_cliente"] <= 2147483647:
+                    raise ValueError
+            except ValueError:
+                return jsonify({"error": "El número de cliente debe ser un entero positivo"}), 400
         if abono_inicial < 0:
             return jsonify({"error": "El abono inicial no puede ser negativo"}), 400
         if not cuotas or any(c["monto"] <= 0 or not c["fecha_vencimiento"] for c in cuotas):
@@ -402,16 +935,28 @@ def crear_venta():
                           precio_detal, precio_mayoreo,
                           cantidad_minima_mayoreo, stock_actual
                    FROM   productos
-                   WHERE  id = %s AND activo = TRUE""",
+                   WHERE  id = %s AND activo = TRUE
+                   FOR UPDATE""",
                 (prod_id,),
             )
             prod = cur.fetchone()
             if not prod:
                 return jsonify({"error": f"Producto id={prod_id} no encontrado"}), 400
-            if prod["stock_actual"] < qty:
+            cur.execute("SELECT id FROM bodegas WHERE principal=TRUE")
+            principal = cur.fetchone()
+            if not principal:
+                return jsonify({"error": "No existe la bodega Principal"}), 409
+            cur.execute(
+                """SELECT stock FROM inventario_bodegas
+                   WHERE bodega_id=%s AND producto_id=%s FOR UPDATE""",
+                (principal["id"], prod_id),
+            )
+            stock = cur.fetchone()
+            stock_principal = int(stock["stock"]) if stock else 0
+            if stock_principal < qty:
                 return jsonify({
                     "error": f"Stock insuficiente para '{prod['nombre']}' "
-                             f"(disponible: {prod['stock_actual']})"
+                             f"(disponible en Principal: {stock_principal})"
                 }), 400
 
             # Precio según tipo de venta y cantidad
@@ -432,6 +977,7 @@ def crear_venta():
                 "cantidad":        qty,
                 "precio_unitario": precio_unit,
                 "subtotal":        sub,
+                "bodega_id":       principal["id"],
             })
 
         total  = max(0.0, subtotal - descuento)
@@ -441,7 +987,11 @@ def crear_venta():
                 return jsonify({"error": "El abono inicial debe ser menor al total para una venta a crédito"}), 400
             if round(sum(c["monto"] for c in cuotas), 2) != saldo_credito:
                 return jsonify({"error": "La suma de las cuotas debe ser igual al saldo pendiente"}), 400
-            cliente_id = _resolver_cliente(cur, cliente_data)
+            try:
+                cliente_id = _resolver_cliente(cur, cliente_data)
+            except ValueError as error:
+                db.rollback()
+                return jsonify({"error": str(error)}), 400
             cambio = 0.0
         else:
             try:
@@ -507,26 +1057,47 @@ def crear_venta():
                 )
 
         # Líneas de detalle + descuento de stock
-        for linea in lineas:
-            cur.execute(
-                """INSERT INTO detalle_ventas
-                       (venta_id, producto_id, nombre_snapshot, codigo_snapshot,
-                        cantidad, precio_unitario, subtotal)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-                (
-                    venta_id,
-                    linea["producto_id"],
-                    linea["nombre_snapshot"],
-                    linea["codigo_snapshot"],
-                    linea["cantidad"],
-                    linea["precio_unitario"],
-                    linea["subtotal"],
-                ),
-            )
-            cur.execute(
-                "UPDATE productos SET stock_actual = stock_actual - %s WHERE id = %s",
-                (linea["cantidad"], linea["producto_id"]),
-            )
+        try:
+            for linea in lineas:
+                plan = planear_consumo_fifo(
+                    cur, linea["producto_id"], linea["bodega_id"], linea["cantidad"],
+                )
+                cur.execute(
+                    """INSERT INTO detalle_ventas
+                           (venta_id, producto_id, nombre_snapshot, codigo_snapshot,
+                            cantidad, precio_unitario, subtotal)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s)
+                       RETURNING id""",
+                    (
+                        venta_id, linea["producto_id"], linea["nombre_snapshot"],
+                        linea["codigo_snapshot"], linea["cantidad"],
+                        linea["precio_unitario"], linea["subtotal"],
+                    ),
+                )
+                detalle_id = cur.fetchone()["id"]
+                aplicar_consumo_fifo(cur, plan, detalle_id)
+                cur.execute(
+                    "UPDATE productos SET stock_actual = stock_actual - %s WHERE id = %s",
+                    (linea["cantidad"], linea["producto_id"]),
+                )
+                cur.execute(
+                    """UPDATE inventario_bodegas
+                       SET stock = stock - %s, actualizado_en = NOW()
+                       WHERE bodega_id = %s AND producto_id = %s""",
+                    (linea["cantidad"], linea["bodega_id"], linea["producto_id"]),
+                )
+                cur.execute(
+                    """INSERT INTO movimientos_inventario
+                       (tipo, bodega_origen_id, bodega_destino_id, usuario_id, producto_id, cantidad, referencia)
+                       VALUES ('venta', %s, NULL, %s, %s, %s, %s)""",
+                    (
+                        linea["bodega_id"], request.user_id, linea["producto_id"],
+                        linea["cantidad"], f"Venta #{venta_id}",
+                    ),
+                )
+        except CostingError as error:
+            db.rollback()
+            return jsonify({"error": str(error)}), 409
 
     db.commit()
     return jsonify({
@@ -536,6 +1107,7 @@ def crear_venta():
         "cambio":   cambio,
         "saldo_pendiente": saldo_credito if tipo_pago == "credito" else 0,
         "cuenta_id": cuenta_id,
+        "numero_cliente": cliente_id,
     }), 201
 
 
@@ -548,7 +1120,7 @@ def detalle_venta(venta_id: int):
         cur.execute(
             """SELECT v.id, v.tipo_venta, v.subtotal, v.descuento, v.total,
                       v.tipo_pago, v.cliente_id, c.nombre AS cliente_nombre,
-                      c.documento AS cliente_documento,
+                      c.id AS cliente_numero,
                       v.metodo_pago, v.monto_recibido, v.cambio,
                       COALESCE((SELECT cc.saldo_pendiente
                                   FROM cuentas_cobrar cc
@@ -587,22 +1159,22 @@ def detalle_venta(venta_id: int):
 
 @pos_bp.route("/clientes/buscar", methods=["GET"])
 @login_required
-def buscar_cliente_por_documento():
-    documento = request.args.get("documento", "").strip()
-    if not documento or len(documento) > 40:
-        return jsonify({"error": "Ingresa una cédula o documento válido"}), 400
+def buscar_cliente_por_numero():
+    numero = request.args.get("numero", "").strip()
+    if not numero.isdigit() or len(numero) > 10 or not 0 < int(numero) <= 2147483647:
+        return jsonify({"error": "Ingresa un número de cliente válido"}), 400
 
     db = get_db()
     with db.cursor() as cur:
         cur.execute(
-            """SELECT nombre, documento, telefono
+            """SELECT id AS numero_cliente, nombre, telefono
                  FROM clientes
-                WHERE documento = %s""",
-            (documento,),
+                WHERE id = %s""",
+            (int(numero),),
         )
         cliente = cur.fetchone()
     if not cliente:
-        return jsonify({"error": "No se encontró un cliente con ese documento"}), 404
+        return jsonify({"error": "No se encontró un cliente con ese número"}), 404
     return jsonify({"cliente": dict(cliente)})
 
 
@@ -613,7 +1185,7 @@ def listar_clientes():
     db = get_db()
     with db.cursor() as cur:
         cur.execute(
-            """SELECT cl.id, cl.nombre, cl.documento, cl.telefono,
+            """SELECT cl.id, cl.id AS numero_cliente, cl.nombre, cl.telefono,
                       to_char(cl.creado_en AT TIME ZONE 'America/Bogota',
                               'DD/MM/YYYY') AS creado_en,
                       COUNT(cc.id) AS cuentas,
@@ -636,27 +1208,26 @@ def crear_cliente():
     if not isinstance(d, dict):
         return jsonify({"error": "Datos de cliente inválidos"}), 400
     nombre = str(d.get("nombre") or "").strip()
-    documento = str(d.get("documento") or "").strip()
     telefono = str(d.get("telefono") or "").strip()
-    error = _validar_datos_cliente(nombre, documento, telefono)
+    error = _validar_datos_cliente(nombre, telefono)
     if error:
         return jsonify({"error": error}), 400
 
     db = get_db()
-    try:
-        with db.cursor() as cur:
-            cur.execute(
-                """INSERT INTO clientes (nombre, documento, telefono)
-                   VALUES (%s, %s, %s)
-                   RETURNING id""",
-                (nombre, documento, telefono or None),
-            )
-            cliente_id = cur.fetchone()["id"]
-        db.commit()
-    except UniqueViolation:
-        db.rollback()
-        return jsonify({"error": "Ya existe un cliente con ese documento"}), 409
-    return jsonify({"message": "Cliente creado", "cliente_id": cliente_id}), 201
+    with db.cursor() as cur:
+        cur.execute(
+            """INSERT INTO clientes (nombre, telefono)
+               VALUES (%s, %s)
+               RETURNING id""",
+            (nombre, telefono or None),
+        )
+        cliente_id = cur.fetchone()["id"]
+    db.commit()
+    return jsonify({
+        "message": "Cliente creado",
+        "cliente_id": cliente_id,
+        "numero_cliente": cliente_id,
+    }), 201
 
 
 @pos_bp.route("/clientes/<int:cliente_id>", methods=["PUT"])
@@ -667,38 +1238,33 @@ def actualizar_cliente(cliente_id: int):
     if not isinstance(d, dict):
         return jsonify({"error": "Datos de cliente inválidos"}), 400
     nombre = str(d.get("nombre") or "").strip()
-    documento = str(d.get("documento") or "").strip()
     telefono = str(d.get("telefono") or "").strip()
-    error = _validar_datos_cliente(nombre, documento, telefono)
+    error = _validar_datos_cliente(nombre, telefono)
     if error:
         return jsonify({"error": error}), 400
 
     db = get_db()
-    try:
-        with db.cursor() as cur:
-            cur.execute(
-                """UPDATE clientes
-                   SET nombre = %s, documento = %s, telefono = %s
-                   WHERE id = %s
-                   RETURNING id""",
-                (nombre, documento, telefono or None, cliente_id),
-            )
-            cliente = cur.fetchone()
-        if not cliente:
-            db.rollback()
-            return jsonify({"error": "Cliente no encontrado"}), 404
-        db.commit()
-    except UniqueViolation:
+    with db.cursor() as cur:
+        cur.execute(
+            """UPDATE clientes
+               SET nombre = %s, telefono = %s
+               WHERE id = %s
+               RETURNING id""",
+            (nombre, telefono or None, cliente_id),
+        )
+        cliente = cur.fetchone()
+    if not cliente:
         db.rollback()
-        return jsonify({"error": "Ya existe un cliente con ese documento"}), 409
+        return jsonify({"error": "Cliente no encontrado"}), 404
+    db.commit()
     return jsonify({"message": "Cliente actualizado", "cliente_id": cliente_id})
 
 
-def _validar_datos_cliente(nombre: str, documento: str, telefono: str) -> str | None:
-    if not nombre or not documento:
-        return "El nombre y documento del cliente son obligatorios"
-    if len(nombre) > 150 or len(documento) > 40 or len(telefono) > 30:
-        return "El nombre, documento o teléfono excede el máximo permitido"
+def _validar_datos_cliente(nombre: str, telefono: str) -> str | None:
+    if not nombre:
+        return "El nombre del cliente es obligatorio"
+    if len(nombre) > 150 or len(telefono) > 30:
+        return "El nombre o teléfono excede el máximo permitido"
     return None
 
 
@@ -711,7 +1277,8 @@ def listar_cartera():
         cur.execute(
             """SELECT c.id, c.cliente_id, c.origen, c.venta_id, c.descripcion, c.total,
                       c.saldo_pendiente, c.fecha,
-                      cl.nombre AS cliente_nombre, cl.documento AS cliente_documento,
+                      cl.nombre AS cliente_nombre, cl.id AS cliente_numero,
+                      cl.documento AS cliente_documento,
                       cl.telefono AS cliente_telefono,
                       (SELECT to_char(MIN(q.fecha_vencimiento), 'YYYY-MM-DD')
                          FROM cuotas_cartera q
@@ -723,6 +1290,7 @@ def listar_cartera():
                                   'monto_efectivo', a.monto_efectivo,
                                   'monto_tarjeta', a.monto_tarjeta,
                                   'monto_transferencia', a.monto_transferencia,
+                                  'tiene_comprobante', a.comprobante_path IS NOT NULL,
                                   'usuario', u.nombre,
                                   'revertido', r.id IS NOT NULL,
                                   'motivo_reversion', r.motivo,
@@ -772,7 +1340,7 @@ def listar_cartera():
 def descargar_plantilla_cartera():
     salida = io.StringIO()
     csv.writer(salida, delimiter=";").writerow(
-        ["nombre", "documento", "saldo_pendiente", "fecha_vencimiento", "descripcion"]
+        ["numero_cliente", "nombre", "saldo_pendiente", "fecha_vencimiento", "descripcion"]
     )
     return Response(
         "\ufeff" + salida.getvalue(),
@@ -810,11 +1378,11 @@ def importar_cartera():
 
     encabezados = [_normalizar_encabezado(valor) for valor in filas[0]]
     columnas = _mapear_columnas_cartera(encabezados)
-    requeridas = {"nombre", "documento", "saldo"}
+    requeridas = {"nombre", "saldo"}
     faltantes = requeridas - columnas.keys()
     if faltantes:
         return jsonify({
-            "error": "Faltan columnas requeridas: nombre, documento y saldo_pendiente",
+            "error": "Faltan columnas requeridas: nombre y saldo_pendiente",
             "faltantes": sorted(faltantes),
         }), 400
 
@@ -827,7 +1395,9 @@ def importar_cartera():
             continue
         try:
             nombre = str(_valor_columna(fila, columnas["nombre"]) or "").strip()
-            documento = _normalizar_documento(_valor_columna(fila, columnas["documento"]))
+            numero_cliente = _normalizar_numero_cliente(
+                _valor_columna(fila, columnas.get("numero_cliente"))
+            )
             saldo = _parsear_saldo_cartera(_valor_columna(fila, columnas["saldo"]))
             descripcion = str(_valor_columna(fila, columnas.get("descripcion")) or "Saldo inicial importado").strip()
             fecha_raw = _valor_columna(fila, columnas.get("vencimiento"))
@@ -836,13 +1406,11 @@ def importar_cartera():
                 vencimientos_defecto += 1
             if not nombre or len(nombre) > 150:
                 raise ValueError("Nombre requerido (máximo 150 caracteres)")
-            if not documento or len(documento) > 40:
-                raise ValueError("Documento requerido (máximo 40 caracteres)")
             if not math.isfinite(saldo) or saldo <= 0:
                 raise ValueError("El saldo debe ser un monto mayor que cero")
             registros.append({
                 "nombre": nombre,
-                "documento": documento,
+                "numero_cliente": numero_cliente,
                 "saldo": saldo,
                 "descripcion": descripcion[:500],
                 "vencimiento": vencimiento,
@@ -861,38 +1429,43 @@ def importar_cartera():
 
     hash_archivo = hashlib.sha256(contenido).hexdigest()
     db = get_db()
-    with db.cursor() as cur:
-        cur.execute(
-            """INSERT INTO importes_cartera
+    try:
+        with db.cursor() as cur:
+            cur.execute(
+                """INSERT INTO importes_cartera
                    (hash_archivo, nombre_archivo, cuentas_importadas, creado_por)
                VALUES (%s,%s,%s,%s)
                ON CONFLICT (hash_archivo) DO NOTHING
                RETURNING id""",
-            (hash_archivo, nombre_archivo, len(registros), request.user_id),
-        )
-        importacion = cur.fetchone()
-        if not importacion:
-            return jsonify({"error": "Este mismo archivo ya fue importado"}), 409
+                (hash_archivo, nombre_archivo, len(registros), request.user_id),
+            )
+            importacion = cur.fetchone()
+            if not importacion:
+                db.rollback()
+                return jsonify({"error": "Este mismo archivo ya fue importado"}), 409
 
-        for registro in registros:
-            cliente_id = _resolver_cliente(cur, registro)
-            cur.execute(
-                """INSERT INTO cuentas_cobrar
+            for registro in registros:
+                cliente_id = _resolver_cliente(cur, registro)
+                cur.execute(
+                    """INSERT INTO cuentas_cobrar
                        (cliente_id, origen, descripcion, total, saldo_pendiente, creada_por)
                    VALUES (%s,'cartera_anterior',%s,%s,%s,%s)
                    RETURNING id""",
-                (
-                    cliente_id, registro["descripcion"], registro["saldo"],
-                    registro["saldo"], request.user_id,
-                ),
-            )
-            cuenta_id = cur.fetchone()["id"]
-            cur.execute(
-                """INSERT INTO cuotas_cartera
+                    (
+                        cliente_id, registro["descripcion"], registro["saldo"],
+                        registro["saldo"], request.user_id,
+                    ),
+                )
+                cuenta_id = cur.fetchone()["id"]
+                cur.execute(
+                    """INSERT INTO cuotas_cartera
                        (cuenta_id, numero, monto, fecha_vencimiento)
                    VALUES (%s,1,%s,%s)""",
-                (cuenta_id, registro["saldo"], registro["vencimiento"]),
-            )
+                    (cuenta_id, registro["saldo"], registro["vencimiento"]),
+                )
+    except ValueError as error:
+        db.rollback()
+        return jsonify({"error": str(error)}), 400
     db.commit()
     return jsonify({
         "message": f"{len(registros)} saldo(s) importado(s)",
@@ -912,7 +1485,6 @@ def crear_cartera_anterior():
     if not isinstance(cliente, dict):
         return jsonify({"error": "Datos de cliente inválidos"}), 400
     nombre = str(cliente.get("nombre") or "").strip()
-    documento = str(cliente.get("documento") or "").strip()
     descripcion = str(d.get("descripcion") or "Saldo de cartera anterior").strip()
     fecha_vencimiento = str(d.get("fecha_vencimiento", "")).strip()
     try:
@@ -920,41 +1492,52 @@ def crear_cartera_anterior():
         vencimiento = date.fromisoformat(fecha_vencimiento)
     except (TypeError, ValueError):
         return jsonify({"error": "Saldo o fecha de vencimiento inválidos"}), 400
-    if not nombre or not documento:
-        return jsonify({"error": "El nombre y documento del cliente son obligatorios"}), 400
-    if len(nombre) > 150 or len(documento) > 40:
-        return jsonify({"error": "El nombre o documento del cliente excede el máximo permitido"}), 400
+    if not nombre:
+        return jsonify({"error": "El nombre del cliente es obligatorio"}), 400
+    if len(nombre) > 150:
+        return jsonify({"error": "El nombre del cliente excede el máximo permitido"}), 400
     if not math.isfinite(saldo):
         return jsonify({"error": "El saldo debe ser un monto válido"}), 400
     if saldo <= 0:
         return jsonify({"error": "El saldo debe ser mayor que cero"}), 400
     db = get_db()
-    with db.cursor() as cur:
-        cliente_id = _resolver_cliente(cur, cliente)
-        cur.execute(
-            """INSERT INTO cuentas_cobrar
+    try:
+        with db.cursor() as cur:
+            cliente_id = _resolver_cliente(cur, cliente)
+            cur.execute(
+                """INSERT INTO cuentas_cobrar
                    (cliente_id, origen, descripcion, total, saldo_pendiente, creada_por)
                VALUES (%s, 'cartera_anterior', %s, %s, %s, %s)
                RETURNING id""",
-            (cliente_id, descripcion or "Saldo de cartera anterior", saldo, saldo, request.user_id),
-        )
-        cuenta_id = cur.fetchone()["id"]
-        cur.execute(
-            """INSERT INTO cuotas_cartera
+                (cliente_id, descripcion or "Saldo de cartera anterior", saldo, saldo, request.user_id),
+            )
+            cuenta_id = cur.fetchone()["id"]
+            cur.execute(
+                """INSERT INTO cuotas_cartera
                    (cuenta_id, numero, monto, fecha_vencimiento)
                VALUES (%s, 1, %s, %s)""",
-            (cuenta_id, saldo, vencimiento),
-        )
+                (cuenta_id, saldo, vencimiento),
+            )
+    except ValueError as error:
+        db.rollback()
+        return jsonify({"error": str(error)}), 400
     db.commit()
-    return jsonify({"message": "Saldo anterior registrado", "cuenta_id": cuenta_id}), 201
+    return jsonify({
+        "message": "Saldo anterior registrado",
+        "cuenta_id": cuenta_id,
+        "numero_cliente": cliente_id,
+    }), 201
 
 
 @pos_bp.route("/cartera/<int:cuenta_id>/abonos", methods=["POST"])
 @login_required
 @admin_required
 def registrar_abono(cuenta_id: int):
-    d = request.get_json(silent=True) or {}
-    if not isinstance(d, dict):
+    if request.content_length is not None and request.content_length > MAX_COMPROBANTE_SIZE + 64 * 1024:
+        return jsonify({"error": "La solicitud supera el tamaño máximo permitido"}), 413
+    formulario = request.mimetype == "multipart/form-data"
+    d = request.form if formulario else request.get_json(silent=True) or {}
+    if not formulario and not isinstance(d, dict):
         return jsonify({"error": "Datos de abono inválidos"}), 400
     try:
         monto = round(float(d.get("monto", 0)), 2)
@@ -970,6 +1553,11 @@ def registrar_abono(cuenta_id: int):
     partes = {"efectivo": 0.0, "tarjeta": 0.0, "transferencia": 0.0}
     if metodo == "mixto":
         desglose = d.get("desglose")
+        if isinstance(desglose, str):
+            try:
+                desglose = json.loads(desglose)
+            except json.JSONDecodeError:
+                desglose = None
         if not isinstance(desglose, dict):
             return jsonify({"error": "Indica el desglose del abono mixto"}), 400
         try:
@@ -987,6 +1575,16 @@ def registrar_abono(cuenta_id: int):
     else:
         partes[metodo] = monto
 
+    archivo = request.files.get("comprobante")
+    comprobante = None
+    if archivo and archivo.filename:
+        if metodo not in ("efectivo", "transferencia"):
+            return jsonify({"error": "Adjunta comprobantes solo a abonos en efectivo o transferencia"}), 400
+        try:
+            comprobante = _leer_comprobante_cartera(archivo)
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
+
     db = get_db()
     with db.cursor() as cur:
         cur.execute(
@@ -1001,58 +1599,124 @@ def registrar_abono(cuenta_id: int):
         if monto > saldo:
             return jsonify({"error": f"El abono no puede superar el saldo pendiente de {saldo:.2f}"}), 400
 
-        cur.execute(
-            """INSERT INTO abonos_cartera
-                   (cuenta_id, usuario_id, monto, metodo_pago, notas,
-                    monto_efectivo, monto_tarjeta, monto_transferencia)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-               RETURNING id""",
-            (
-                cuenta_id, request.user_id, monto, metodo, d.get("notas"),
-                partes["efectivo"], partes["tarjeta"], partes["transferencia"],
-            ),
-        )
-        abono_id = cur.fetchone()["id"]
-        restante = monto
-        cur.execute(
-            """SELECT id, monto, abonado FROM cuotas_cartera
-               WHERE cuenta_id = %s AND abonado < monto
-               ORDER BY fecha_vencimiento, numero
-               FOR UPDATE""",
-            (cuenta_id,),
-        )
-        for cuota in cur.fetchall():
-            disponible = float(cuota["monto"]) - float(cuota["abonado"])
-            aplicar = min(restante, disponible)
-            cur.execute(
-                "UPDATE cuotas_cartera SET abonado = abonado + %s WHERE id = %s",
-                (aplicar, cuota["id"]),
-            )
-            cur.execute(
-                """INSERT INTO abonos_cuotas (abono_id, cuota_id, monto)
-                   VALUES (%s, %s, %s)""",
-                (abono_id, cuota["id"], aplicar),
-            )
-            restante = round(restante - aplicar, 2)
-            if restante <= 0:
-                break
+        referencia_comprobante = None
+        ruta_comprobante = None
+        archivo_creado = False
+        transaccion_completa = False
+        try:
+            if comprobante:
+                extension, contenido = comprobante
+                referencia_comprobante = f"{uuid.uuid4().hex}{extension}"
+                directorio = _ruta_comprobante_cartera()
+                ruta_comprobante = os.path.join(directorio, referencia_comprobante)
+                try:
+                    os.makedirs(directorio, exist_ok=True)
+                    with open(ruta_comprobante, "xb") as destino:
+                        archivo_creado = True
+                        destino.write(contenido)
+                except OSError:
+                    if archivo_creado and os.path.isfile(ruta_comprobante):
+                        os.remove(ruta_comprobante)
+                        archivo_creado = False
+                    db.rollback()
+                    return jsonify({"error": "No se pudo guardar el comprobante"}), 500
 
-        if restante > 0:
-            db.rollback()
-            return jsonify({"error": "El plan de cuotas no cubre el saldo pendiente"}), 409
+            cur.execute(
+                """INSERT INTO abonos_cartera
+                       (cuenta_id, usuario_id, monto, metodo_pago, notas,
+                        monto_efectivo, monto_tarjeta, monto_transferencia, comprobante_path)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   RETURNING id""",
+                (
+                    cuenta_id, request.user_id, monto, metodo, d.get("notas"),
+                    partes["efectivo"], partes["tarjeta"], partes["transferencia"],
+                    referencia_comprobante,
+                ),
+            )
+            abono_id = cur.fetchone()["id"]
+            restante = monto
+            cur.execute(
+                """SELECT id, monto, abonado FROM cuotas_cartera
+                   WHERE cuenta_id = %s AND abonado < monto
+                   ORDER BY fecha_vencimiento, numero
+                   FOR UPDATE""",
+                (cuenta_id,),
+            )
+            for cuota in cur.fetchall():
+                disponible = float(cuota["monto"]) - float(cuota["abonado"])
+                aplicar = min(restante, disponible)
+                cur.execute(
+                    "UPDATE cuotas_cartera SET abonado = abonado + %s WHERE id = %s",
+                    (aplicar, cuota["id"]),
+                )
+                cur.execute(
+                    """INSERT INTO abonos_cuotas (abono_id, cuota_id, monto)
+                       VALUES (%s, %s, %s)""",
+                    (abono_id, cuota["id"], aplicar),
+                )
+                restante = round(restante - aplicar, 2)
+                if restante <= 0:
+                    break
 
-        saldo_nuevo = round(saldo - monto, 2)
-        cur.execute(
-            "UPDATE cuentas_cobrar SET saldo_pendiente = %s WHERE id = %s",
-            (saldo_nuevo, cuenta_id),
-        )
-    db.commit()
+            if restante > 0:
+                db.rollback()
+                return jsonify({"error": "El plan de cuotas no cubre el saldo pendiente"}), 409
+
+            saldo_nuevo = round(saldo - monto, 2)
+            cur.execute(
+                "UPDATE cuentas_cobrar SET saldo_pendiente = %s WHERE id = %s",
+                (saldo_nuevo, cuenta_id),
+            )
+            db.commit()
+            transaccion_completa = True
+        finally:
+            if archivo_creado and not transaccion_completa and os.path.isfile(ruta_comprobante):
+                os.remove(ruta_comprobante)
     return jsonify({
         "message": "Abono registrado",
         "cuenta_id": cuenta_id,
         "abono_id": abono_id,
         "saldo_pendiente": saldo_nuevo,
     })
+
+
+@pos_bp.route("/cartera/<int:cuenta_id>/abonos/<int:abono_id>/comprobante", methods=["GET"])
+@login_required
+@admin_required
+def ver_comprobante_abono_cartera(cuenta_id: int, abono_id: int):
+    db = get_db()
+    with db.cursor() as cur:
+        cur.execute(
+            """SELECT comprobante_path FROM abonos_cartera
+               WHERE cuenta_id = %s AND id = %s""",
+            (cuenta_id, abono_id),
+        )
+        abono = cur.fetchone()
+    if not abono or not abono["comprobante_path"]:
+        return jsonify({"error": "Comprobante no encontrado"}), 404
+
+    referencia = abono["comprobante_path"]
+    extension = os.path.splitext(referencia)[1].lower()
+    if not re.fullmatch(r"[0-9a-f]{32}\.(?:pdf|png|jpg|jpeg|webp)", referencia):
+        return jsonify({"error": "Comprobante no encontrado"}), 404
+    ruta = os.path.join(_ruta_comprobante_cartera(), referencia)
+    if not os.path.isfile(ruta):
+        return jsonify({"error": "El archivo del comprobante no está disponible"}), 404
+    respuesta = send_file(
+        ruta,
+        mimetype={
+            ".pdf": "application/pdf",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+        }[extension],
+        as_attachment=False,
+        download_name=f"comprobante{extension}",
+    )
+    respuesta.headers["X-Content-Type-Options"] = "nosniff"
+    respuesta.headers["Cache-Control"] = "private, no-store"
+    return respuesta
 
 
 @pos_bp.route("/cartera/<int:cuenta_id>/abonos/<int:abono_id>/reversar", methods=["POST"])
@@ -1327,7 +1991,7 @@ def detalle_abono_cartera(cuenta_id: int, abono_id: int):
                               'DD/MM/YYYY HH24:MI') AS fecha,
                       c.id AS cuenta_id, c.origen, c.venta_id, c.descripcion,
                       c.total AS total_cuenta,
-                      cl.nombre AS cliente_nombre, cl.documento AS cliente_documento,
+                      cl.nombre AS cliente_nombre, cl.id AS cliente_numero,
                       u.nombre AS cajero,
                       r.motivo AS motivo_reversion,
                       to_char(r.fecha AT TIME ZONE 'America/Bogota',
@@ -1377,6 +2041,11 @@ def anular_venta(venta_id: int):
         if venta["anulada"]:
             return jsonify({"error": "La venta ya está anulada"}), 409
 
+        cur.execute("SELECT id FROM bodegas WHERE principal=TRUE")
+        bodega_principal = cur.fetchone()
+        if not bodega_principal:
+            return jsonify({"error": "No existe la bodega Principal"}), 409
+
         cur.execute(
             "SELECT id FROM cuentas_cobrar WHERE venta_id = %s FOR UPDATE",
             (venta_id,),
@@ -1393,13 +2062,33 @@ def anular_venta(venta_id: int):
 
         # Revertir stock
         cur.execute(
-            """SELECT producto_id, cantidad FROM detalle_ventas WHERE venta_id = %s""",
+            """SELECT id, producto_id, cantidad
+               FROM detalle_ventas WHERE venta_id = %s""",
             (venta_id,),
         )
         for linea in cur.fetchall():
+            restaurar_lotes_venta(
+                cur, linea["id"], bodega_principal["id"], request.user_id,
+                f"Reverso de venta #{venta_id}",
+            )
             cur.execute(
                 "UPDATE productos SET stock_actual = stock_actual + %s WHERE id = %s",
                 (linea["cantidad"], linea["producto_id"]),
+            )
+            cur.execute(
+                """UPDATE inventario_bodegas
+                   SET stock = stock + %s, actualizado_en = NOW()
+                   WHERE bodega_id = %s AND producto_id = %s""",
+                (linea["cantidad"], bodega_principal["id"], linea["producto_id"]),
+            )
+            cur.execute(
+                """INSERT INTO movimientos_inventario
+                   (tipo, bodega_origen_id, bodega_destino_id, usuario_id, producto_id, cantidad, referencia)
+                   VALUES ('anulacion_venta', NULL, %s, %s, %s, %s, %s)""",
+                (
+                    bodega_principal["id"], request.user_id, linea["producto_id"],
+                    linea["cantidad"], f"Anulación venta #{venta_id}",
+                ),
             )
 
         cur.execute(
@@ -1670,11 +2359,17 @@ def _obtener_reporte(desde, hasta):
 
         cur.execute(
             """SELECT COALESCE(SUM(dv.cantidad), 0) AS unidades,
-                      COALESCE(SUM(dv.subtotal -
-                                   dv.cantidad * COALESCE(p.costo, 0)), 0) AS utilidad
+                      CASE WHEN COUNT(*) FILTER (WHERE dv.costo_total_cop IS NULL) = 0
+                           THEN COALESCE(SUM(
+                               dv.subtotal
+                               - CASE WHEN v.subtotal > 0
+                                      THEN v.descuento * dv.subtotal / v.subtotal ELSE 0 END
+                               - dv.costo_total_cop
+                           ), 0)
+                           ELSE NULL END AS utilidad,
+                      COUNT(*) FILTER (WHERE dv.costo_total_cop IS NULL) AS lineas_sin_costo
                FROM detalle_ventas dv
                JOIN ventas v ON v.id = dv.venta_id
-               JOIN productos p ON p.id = dv.producto_id
                WHERE v.fecha::date BETWEEN %s::date AND %s::date
                  AND v.anulada = FALSE""",
             (desde, hasta),
@@ -1743,7 +2438,14 @@ def _obtener_reporte(desde, hasta):
                       COUNT(DISTINCT dv.venta_id) AS ventas,
                       COALESCE(SUM(dv.cantidad), 0) AS unidades,
                       COALESCE(SUM(dv.subtotal), 0) AS total,
-                      COALESCE(SUM(dv.subtotal - dv.cantidad * COALESCE(p.costo, 0)), 0) AS utilidad
+                      CASE WHEN COUNT(*) FILTER (WHERE dv.costo_total_cop IS NULL) = 0
+                           THEN COALESCE(SUM(
+                               dv.subtotal
+                               - CASE WHEN v.subtotal > 0
+                                      THEN v.descuento * dv.subtotal / v.subtotal ELSE 0 END
+                               - dv.costo_total_cop
+                           ), 0)
+                           ELSE NULL END AS utilidad
                FROM detalle_ventas dv
                JOIN ventas v ON v.id = dv.venta_id
                JOIN productos p ON p.id = dv.producto_id
@@ -1759,17 +2461,22 @@ def _obtener_reporte(desde, hasta):
         cur.execute(
             """SELECT dv.nombre_snapshot AS nombre,
                       COALESCE(p.referencia, '') AS referencia,
-                      COALESCE(p.talla, '') AS talla,
-                      COALESCE(p.color, '') AS color,
                       COALESCE(SUM(dv.cantidad), 0) AS unidades,
                       COALESCE(SUM(dv.subtotal), 0) AS total,
-                      COALESCE(SUM(dv.subtotal - dv.cantidad * COALESCE(p.costo, 0)), 0) AS utilidad
+                      CASE WHEN COUNT(*) FILTER (WHERE dv.costo_total_cop IS NULL) = 0
+                           THEN COALESCE(SUM(
+                               dv.subtotal
+                               - CASE WHEN v.subtotal > 0
+                                      THEN v.descuento * dv.subtotal / v.subtotal ELSE 0 END
+                               - dv.costo_total_cop
+                           ), 0)
+                           ELSE NULL END AS utilidad
                FROM detalle_ventas dv
                JOIN ventas v ON v.id = dv.venta_id
                JOIN productos p ON p.id = dv.producto_id
                WHERE v.fecha::date BETWEEN %s::date AND %s::date
                  AND v.anulada = FALSE
-               GROUP BY dv.nombre_snapshot, p.referencia, p.talla, p.color
+               GROUP BY dv.nombre_snapshot, p.referencia
                ORDER BY unidades DESC
                LIMIT 10""",
             (desde, hasta),
@@ -1779,8 +2486,6 @@ def _obtener_reporte(desde, hasta):
         cur.execute(
             """SELECT dv.nombre_snapshot AS nombre,
                       COALESCE(p.referencia, '') AS referencia,
-                      COALESCE(p.talla, '') AS talla,
-                      COALESCE(p.color, '') AS color,
                       COALESCE(SUM(dv.cantidad), 0) AS unidades,
                       COALESCE(SUM(dv.subtotal), 0) AS total
                FROM detalle_ventas dv
@@ -1788,7 +2493,7 @@ def _obtener_reporte(desde, hasta):
                JOIN productos p ON p.id = dv.producto_id
                WHERE v.fecha::date BETWEEN %s::date AND %s::date
                  AND v.anulada = FALSE
-               GROUP BY dv.nombre_snapshot, p.referencia, p.talla, p.color
+               GROUP BY dv.nombre_snapshot, p.referencia
                ORDER BY unidades ASC, total ASC
                LIMIT 10""",
             (desde, hasta),
@@ -1797,7 +2502,10 @@ def _obtener_reporte(desde, hasta):
 
     utilidad = rentabilidad["utilidad"]
     ventas_netas = resumen["ventas_netas"]
-    margen = (float(utilidad) / float(ventas_netas) * 100) if float(ventas_netas) else 0
+    margen = (
+        round(float(utilidad) / float(ventas_netas) * 100, 2)
+        if utilidad is not None and float(ventas_netas) else None
+    )
 
     return {
         "desde": desde,
@@ -1805,7 +2513,8 @@ def _obtener_reporte(desde, hasta):
         "resumen": dict(resumen),
         "unidades": rentabilidad["unidades"],
         "utilidad": utilidad,
-        "margen": round(margen, 2),
+        "margen": margen,
+        "lineas_sin_costo": rentabilidad["lineas_sin_costo"],
         "ticket_promedio": round(float(ventas_netas) / int(resumen["transacciones"]), 2)
                            if resumen["transacciones"] else 0,
         "tendencia": [dict(r) for r in tendencia],
@@ -1849,8 +2558,15 @@ def reportes_excel():
     hoja.append(["Transacciones", reporte["resumen"]["transacciones"]])
     hoja.append(["Unidades", reporte["unidades"]])
     hoja.append(["Ticket promedio", reporte["ticket_promedio"]])
-    hoja.append(["Utilidad estimada", float(reporte["utilidad"])])
-    hoja.append(["Margen estimado (%)", reporte["margen"]])
+    hoja.append([
+        "Utilidad estimada",
+        float(reporte["utilidad"]) if reporte["utilidad"] is not None else "Pendiente de costeo",
+    ])
+    hoja.append([
+        "Margen estimado (%)",
+        reporte["margen"] if reporte["margen"] is not None else "Pendiente de costeo",
+    ])
+    hoja.append(["Líneas sin costo registrado", reporte["lineas_sin_costo"]])
     for cell in hoja[1]:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="4F46E5")
@@ -1859,11 +2575,17 @@ def reportes_excel():
         ("Cajeros", ["Cajero", "Transacciones", "Unidades", "Total"], reporte["cajeros"],
          lambda r: [r["cajero"], r["transacciones"], r["unidades"], float(r["total"])]),
         ("Categorias", ["Categoría", "Ventas", "Unidades", "Total", "Utilidad"], reporte["categorias"],
-         lambda r: [r["categoria"], r["ventas"], r["unidades"], float(r["total"]), float(r["utilidad"])]),
-        ("Mas vendidos", ["Producto", "Referencia", "Talla", "Color", "Unidades", "Total", "Utilidad"], reporte["mas_vendidos"],
-         lambda r: [r["nombre"], r["referencia"], r["talla"], r["color"], r["unidades"], float(r["total"]), float(r["utilidad"])]),
-        ("Menos vendidos", ["Producto", "Referencia", "Talla", "Color", "Unidades", "Total"], reporte["menos_vendidos"],
-         lambda r: [r["nombre"], r["referencia"], r["talla"], r["color"], r["unidades"], float(r["total"])]),
+         lambda r: [
+             r["categoria"], r["ventas"], r["unidades"], float(r["total"]),
+             float(r["utilidad"]) if r["utilidad"] is not None else "Pendiente de costeo",
+         ]),
+        ("Mas vendidos", ["Producto", "Referencia", "Unidades", "Total", "Utilidad"], reporte["mas_vendidos"],
+         lambda r: [
+             r["nombre"], r["referencia"], r["unidades"], float(r["total"]),
+             float(r["utilidad"]) if r["utilidad"] is not None else "Pendiente de costeo",
+         ]),
+        ("Menos vendidos", ["Producto", "Referencia", "Unidades", "Total"], reporte["menos_vendidos"],
+         lambda r: [r["nombre"], r["referencia"], r["unidades"], float(r["total"])]),
         ("Tendencia", ["Fecha", "Transacciones", "Unidades", "Total"], reporte["tendencia"],
          lambda r: [r["fecha"], r["transacciones"], r["unidades"], float(r["total"])]),
     ]
@@ -2103,16 +2825,37 @@ def eliminar_usuario(user_id: int):
 
 def _resolver_cliente(cur, cliente: dict) -> int:
     nombre = str(cliente.get("nombre", "")).strip()
-    documento = str(cliente.get("documento", "")).strip()
     telefono = str(cliente.get("telefono", "")).strip() or None
+    numero = cliente.get("numero_cliente")
+    if numero not in (None, ""):
+        if isinstance(numero, bool):
+            raise ValueError("El número de cliente debe ser válido")
+        try:
+            numero = int(numero)
+        except (TypeError, ValueError) as error:
+            raise ValueError("El número de cliente debe ser válido") from error
+        if not 0 < numero <= 2147483647:
+            raise ValueError("El número de cliente debe estar entre 1 y 2147483647")
+        cur.execute(
+            """UPDATE clientes
+                  SET nombre = COALESCE(NULLIF(%s, ''), nombre),
+                      telefono = COALESCE(%s, telefono)
+                WHERE id = %s
+            RETURNING id""",
+            (nombre, telefono, numero),
+        )
+        existente = cur.fetchone()
+        if not existente:
+            raise ValueError(f"No existe el cliente número {numero}")
+        return existente["id"]
+
+    if not nombre:
+        raise ValueError("El nombre del cliente es obligatorio")
     cur.execute(
-        """INSERT INTO clientes (nombre, documento, telefono)
-           VALUES (%s,%s,%s)
-           ON CONFLICT (documento) DO UPDATE
-             SET nombre = EXCLUDED.nombre,
-                 telefono = COALESCE(EXCLUDED.telefono, clientes.telefono)
+        """INSERT INTO clientes (nombre, telefono)
+           VALUES (%s,%s)
            RETURNING id""",
-        (nombre, documento, telefono),
+        (nombre, telefono),
     )
     return cur.fetchone()["id"]
 
@@ -2156,7 +2899,7 @@ def _normalizar_encabezado(valor) -> str:
 def _mapear_columnas_cartera(encabezados: list[str]) -> dict[str, int]:
     alias = {
         "nombre": {"nombre", "cliente", "nombre_cliente"},
-        "documento": {"documento", "cedula", "identificacion", "identificacion_cliente"},
+        "numero_cliente": {"numero_cliente", "numero", "codigo_cliente", "id_cliente"},
         "saldo": {"saldo_pendiente", "saldo", "saldo_actual", "pendiente", "deuda"},
         "vencimiento": {"fecha_vencimiento", "vencimiento", "fecha_limite", "fecha_de_vencimiento"},
         "descripcion": {"descripcion", "detalle", "factura", "referencia"},
@@ -2175,12 +2918,26 @@ def _valor_columna(fila: list, indice: int | None):
     return fila[indice]
 
 
-def _normalizar_documento(valor) -> str:
+def _normalizar_numero_cliente(valor) -> int | None:
     if valor is None:
-        return ""
-    if isinstance(valor, float) and valor.is_integer():
-        return str(int(valor))
-    return str(valor).strip()
+        return None
+    if isinstance(valor, bool):
+        raise ValueError("Número de cliente inválido")
+    if isinstance(valor, float):
+        if not valor.is_integer():
+            raise ValueError("El número de cliente debe ser entero")
+        valor = int(valor)
+    if isinstance(valor, str):
+        valor = valor.strip()
+        if not valor:
+            return None
+    try:
+        numero = int(valor)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Número de cliente inválido") from error
+    if not 0 < numero <= 2147483647:
+        raise ValueError("El número de cliente debe estar entre 1 y 2147483647")
+    return numero
 
 
 def _parsear_saldo_cartera(valor) -> float:

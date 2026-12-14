@@ -1,0 +1,61 @@
+<!-- ════════════════════════════════════════════════════════
+     PANEL PRINCIPAL
+════════════════════════════════════════════════════════ -->
+<div id="adminScreen" class="hidden">
+<div class="admin-layout">
+
+  <!-- Topbar -->
+  <header class="topbar">
+    <div class="logo">
+      <div class="logo-icon">👗</div>
+      Velo — Backoffice
+    </div>
+    <div class="topbar-right">
+      <div class="badge-user" id="userNombre">Admin</div>
+      <a href="/pos" style="text-decoration:none;">
+        <button class="btn btn-ghost btn-sm">🏪 Ir al POS</button>
+      </a>
+      <button class="btn btn-ghost btn-sm" onclick="doLogout()">Salir</button>
+    </div>
+  </header>
+
+  <!-- Sidebar -->
+  <nav class="sidebar">
+    <div class="nav-section">Menú</div>
+    <button class="nav-item active" id="nav-dashboard" onclick="showPage('dashboard')">
+      📊 Dashboard
+    </button>
+    <button class="nav-item" id="nav-inventario" onclick="showPage('inventario')">
+      📦 Inventario
+    </button>
+    <button class="nav-item" id="nav-ventas" onclick="showPage('ventas')">
+      💰 Ventas
+    </button>
+    <button class="nav-item" id="nav-presupuestos" onclick="showPage('presupuestos')">
+      🧾 Presupuestos
+    </button>
+    <button class="nav-item" id="nav-reportes" onclick="showPage('reportes')">
+      📈 Reportes
+    </button>
+    <button class="nav-item" id="nav-cartera" onclick="showPage('cartera')">
+      📒 Cartera
+    </button>
+    <button class="nav-item" id="nav-clientes" onclick="showPage('clientes')">
+      👥 Clientes
+    </button>
+    <div class="nav-section">Administración</div>
+    <button class="nav-item" id="nav-usuarios" onclick="showPage('usuarios')">
+      👤 Usuarios
+    </button>
+    <button class="nav-item" id="nav-cierres" onclick="showPage('cierres')">
+      🏦 Cierres de Caja
+    </button>
+  </nav>
+
+  <!-- Contenido principal (se inyecta dinámicamente) -->
+  <main class="main-content" id="mainContent">
+    <div style="color:var(--muted);padding:40px;text-align:center;">Cargando…</div>
+  </main>
+
+</div><!-- .admin-layout -->
+</div><!-- #adminScreen -->

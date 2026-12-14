@@ -15,7 +15,7 @@ let carrito    = [];          // [{ producto_id, nombre, talla, color, precio_de
 let tipoventa  = "detal";     // "detal" | "mayoreo"
 let tipoPago   = "contado";   // "contado" | "credito"
 let metodoPago = "efectivo";
-let clienteDocumentoConsultado = "";
+let clienteNumeroConsultado = "";
 let clienteDatosAutocompletados = null;
 let scanBuffer = "";          // buffer del scanner HID
 let scanTimer  = null;
@@ -56,6 +56,9 @@ function manejarAccionHeader(event) {
             break;
         case "receipt-history":
             abrirHistorialRecibos();
+            break;
+        case "presupuesto":
+            abrirPresupuestosPos();
             break;
         case "open-drawer":
             abrirCaja();
@@ -603,9 +606,9 @@ function setMetodo(m, btn) {
     }
 }
 
-function actualizarDocumentoClienteCredito() {
-    const documento = document.getElementById("clienteDocumento").value.trim();
-    if (documento === clienteDocumentoConsultado) return;
+function actualizarNumeroClienteCredito() {
+    const numero = document.getElementById("clienteNumero").value.trim();
+    if (numero === clienteNumeroConsultado) return;
 
     if (clienteDatosAutocompletados) {
         const nombre = document.getElementById("clienteNombre");
@@ -613,19 +616,19 @@ function actualizarDocumentoClienteCredito() {
         if (nombre.value === clienteDatosAutocompletados.nombre) nombre.value = "";
         if (telefono.value === clienteDatosAutocompletados.telefono) telefono.value = "";
     }
-    clienteDocumentoConsultado = "";
+    clienteNumeroConsultado = "";
     clienteDatosAutocompletados = null;
     document.getElementById("clienteBusquedaEstado").textContent = "";
 }
 
 async function buscarClienteCredito() {
-    const campoDocumento = document.getElementById("clienteDocumento");
-    const documento = campoDocumento.value.trim();
+    const campoNumero = document.getElementById("clienteNumero");
+    const numero = campoNumero.value.trim();
     const estado = document.getElementById("clienteBusquedaEstado");
     const boton = document.getElementById("btnBuscarCliente");
-    if (!documento) {
-        estado.textContent = "Escribe la cédula o documento para buscar.";
-        campoDocumento.focus();
+    if (!numero || !/^\d+$/.test(numero) || Number(numero) <= 0) {
+        estado.textContent = "Escribe un número de cliente válido.";
+        campoNumero.focus();
         return;
     }
 
@@ -633,19 +636,20 @@ async function buscarClienteCredito() {
     estado.textContent = "Buscando cliente…";
     try {
         const respuesta = await fetch(
-            `${API}/clientes/buscar?documento=${encodeURIComponent(documento)}`,
+            `${API}/clientes/buscar?numero=${encodeURIComponent(numero)}`,
             { headers: { Authorization: `Bearer ${token}` } },
         );
         if (respuesta.status === 401) { logout(true); return; }
         const data = await respuesta.json();
-        if (campoDocumento.value.trim() !== documento) return;
+        if (campoNumero.value.trim() !== numero) return;
         if (respuesta.status === 404) {
-            clienteDocumentoConsultado = documento;
-            estado.textContent = "No se encontró. Puedes ingresar los datos manualmente.";
+            campoNumero.value = "";
+            clienteNumeroConsultado = "";
+            estado.textContent = "No se encontró. Deja el número vacío y se asignará uno nuevo al registrar.";
             return;
         }
         if (!respuesta.ok) throw new Error(data.error || "No se pudo buscar el cliente");
-        if (!data.cliente || data.cliente.documento !== documento) {
+        if (!data.cliente || Number(data.cliente.numero_cliente) !== Number(numero)) {
             throw new Error("Respuesta inválida al buscar el cliente");
         }
 
@@ -653,11 +657,11 @@ async function buscarClienteCredito() {
         const telefono = document.getElementById("clienteTelefono");
         nombre.value = data.cliente.nombre || "";
         telefono.value = data.cliente.telefono || "";
-        clienteDocumentoConsultado = documento;
+        clienteNumeroConsultado = numero;
         clienteDatosAutocompletados = { nombre: nombre.value, telefono: telefono.value };
-        estado.textContent = "Cliente encontrado; datos cargados.";
+        estado.textContent = `Cliente #${numero} encontrado; datos cargados.`;
     } catch (e) {
-        if (campoDocumento.value.trim() !== documento) return;
+        if (campoNumero.value.trim() !== numero) return;
         estado.textContent = "No fue posible consultar el cliente.";
         toast(e.message, "error");
     } finally {
@@ -736,8 +740,14 @@ async function cobrar() {
     if (!carrito.length) return;
 
     if (tipoPago === "credito") {
+        const campoNumero = document.getElementById("clienteNumero");
+        const numeroIngresado = campoNumero.value.trim();
+        if (numeroIngresado && numeroIngresado !== clienteNumeroConsultado) {
+            toast("Busca y confirma el número del cliente antes de continuar.", "error");
+            campoNumero.focus();
+            return;
+        }
         const camposCliente = [
-            ["clienteDocumento", "Ingresa la cédula o documento del cliente."],
             ["clienteNombre", "Ingresa el nombre del cliente."],
             ["clienteTelefono", "Ingresa el teléfono del cliente."],
         ];
@@ -766,8 +776,8 @@ async function cobrar() {
     };
     if (tipoPago === "credito") {
         cuerpo.cliente = {
+            numero_cliente: clienteNumeroConsultado ? Number(clienteNumeroConsultado) : null,
             nombre: document.getElementById("clienteNombre").value.trim(),
-            documento: document.getElementById("clienteDocumento").value.trim(),
             telefono: document.getElementById("clienteTelefono").value.trim(),
         };
         cuerpo.abono_inicial = parseFloat(document.getElementById("abonoInicial").value || 0);
@@ -810,9 +820,9 @@ async function cobrar() {
         document.getElementById("efectivoRecibido").value  = "";
         document.getElementById("abonoInicial").value      = "0";
         document.getElementById("clienteNombre").value     = "";
-        document.getElementById("clienteDocumento").value  = "";
+        document.getElementById("clienteNumero").value     = "";
         document.getElementById("clienteTelefono").value   = "";
-        clienteDocumentoConsultado = "";
+        clienteNumeroConsultado = "";
         clienteDatosAutocompletados = null;
         document.getElementById("clienteBusquedaEstado").textContent = "";
         document.getElementById("cuotasVenta").innerHTML   = "";
@@ -854,7 +864,7 @@ async function mostrarTicket(ventaId, cambioVenta = 0, esCopia = false) {
         const clienteRow = document.getElementById("ticketClienteRow");
         clienteRow.style.display = venta.cliente_nombre ? "block" : "none";
         document.getElementById("ticketCliente").textContent = venta.cliente_nombre
-            ? `${venta.cliente_nombre} · ${venta.cliente_documento}` : "";
+            ? `${venta.cliente_nombre} · Cliente #${venta.cliente_numero}` : "";
         const saldoRow = document.getElementById("ticketSaldoRow");
         saldoRow.style.display = venta.tipo_pago === "credito" ? "block" : "none";
         document.getElementById("ticketAbono").textContent = fmtTicket(venta.monto_recibido || 0);
@@ -917,6 +927,7 @@ async function mostrarTicket(ventaId, cambioVenta = 0, esCopia = false) {
 
 function cerrarTicket() {
     document.getElementById("ticketOverlay").classList.add("hidden");
+    document.getElementById("ticketAcciones").style.display = "flex";
     const origen = ticketEsCopia ? ticketOrigenCopia : null;
     ticketEsCopia = false;
     ticketOrigenCopia = null;
@@ -1067,6 +1078,201 @@ function cambiarPaginaRecibos(delta) {
 function imprimirCopiaRecibo(ventaId) {
     ticketOrigenCopia = document.activeElement;
     mostrarTicket(Number(ventaId), null, true);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PRESUPUESTOS (POS)
+// ═══════════════════════════════════════════════════════════════
+
+function abrirPresupuestosPos() {
+    document.getElementById("presupuestoPosOverlay").classList.remove("hidden");
+    volverListadoPresupuestosPos();
+    buscarPresupuestosPos();
+}
+
+function cerrarPresupuestoPos() {
+    document.getElementById("presupuestoPosOverlay").classList.add("hidden");
+    focusScanner();
+}
+
+function volverListadoPresupuestosPos() {
+    document.getElementById("presupuestoPosFormulario").classList.add("hidden");
+    document.getElementById("presupuestoPosListado").classList.remove("hidden");
+}
+
+async function buscarPresupuestosPos() {
+    const buscar = document.getElementById("presupuestoPosBuscar")?.value.trim() || "";
+    const estado = document.getElementById("presupuestoPosEstado")?.value || "";
+    const params = new URLSearchParams({ per_page: "100" });
+    if (buscar) params.set("buscar", buscar);
+    if (estado) params.set("estado", estado);
+    const estadoTexto = document.getElementById("presupuestoPosEstadoTexto");
+    const filas = document.getElementById("presupuestoPosFilas");
+    estadoTexto.textContent = "Cargando…";
+    filas.innerHTML = "";
+    try {
+        const r = await fetch(`${API}/presupuestos?${params}`, {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "No se pudieron cargar los presupuestos");
+        filas.innerHTML = (data.presupuestos || []).map(p => `
+          <tr>
+            <td class="receipt-number">${esc(p.numero)}</td>
+            <td>${esc(p.cliente_nombre || "Sin identificar")}</td>
+            <td>${esc(p.vigencia_hasta || "Sin límite")}</td>
+            <td class="receipt-total">$${fmt(p.total)}</td>
+            <td>${esc(p.estado)}</td>
+            <td>
+              ${p.estado === "borrador"
+                ? `<button class="tbtn tbtn-receipts" type="button" onclick="editarPresupuestoPos(${Number(p.id)})">Editar</button>`
+                : `<button class="tbtn tbtn-receipts" type="button" onclick="verPresupuestoPos(${Number(p.id)})">Ver</button>`}
+            </td>
+          </tr>`).join("") || `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No hay presupuestos</td></tr>`;
+        estadoTexto.textContent = `${data.total} presupuesto(s)`;
+    } catch (e) {
+        estadoTexto.textContent = e.message;
+    }
+}
+
+function abrirFormularioPresupuestoPos(presupuestoId = null) {
+    document.getElementById("presupuestoPosListado").classList.add("hidden");
+    document.getElementById("presupuestoPosFormulario").classList.remove("hidden");
+    document.getElementById("presupuestoPosId").value = presupuestoId ? String(presupuestoId) : "";
+    document.getElementById("presupuestoPosFormulario").reset();
+    document.getElementById("presupuestoPosId").value = presupuestoId ? String(presupuestoId) : "";
+    document.getElementById("presupuestoPosLineas").innerHTML = "";
+    agregarLineaPresupuestoPos();
+    if (presupuestoId) editarPresupuestoPos(presupuestoId);
+}
+
+function agregarLineaPresupuestoPos(datos = null) {
+    const contenedor = document.getElementById("presupuestoPosLineas");
+    const linea = document.createElement("div");
+    linea.style.cssText = "display:grid;grid-template-columns:minmax(180px,2fr) 90px 110px auto;gap:8px;align-items:center;";
+    linea.innerHTML = `
+      <select class="inp presupuesto-pos-producto" onchange="calcularPresupuestoPos()">
+        <option value="">Selecciona un producto</option>
+        ${_catalogoCompleto.map(p => `<option value="${Number(p.id)}">${esc(p.nombre)} · $${fmt(p.precio_detal)}</option>`).join("")}
+      </select>
+      <input class="inp presupuesto-pos-cantidad" type="number" min="1" step="1" value="${datos?.cantidad || 1}" oninput="calcularPresupuestoPos()">
+      <input class="inp presupuesto-pos-descuento" type="number" min="0" step="0.01" value="${datos?.descuento || 0}" oninput="calcularPresupuestoPos()">
+      <button class="btn-limpiar" type="button" style="width:auto;margin:0;" onclick="this.parentElement.remove();calcularPresupuestoPos()">Eliminar</button>`;
+    contenedor.appendChild(linea);
+    if (datos?.producto_id) linea.querySelector(".presupuesto-pos-producto").value = String(datos.producto_id);
+    calcularPresupuestoPos();
+}
+
+function calcularPresupuestoPos() {
+    const tipo = document.getElementById("presupuestoPosTipo").value;
+    let subtotal = 0;
+    document.querySelectorAll("#presupuestoPosLineas > div").forEach(linea => {
+        const producto = _catalogoCompleto.find(p => Number(p.id) === Number(linea.querySelector(".presupuesto-pos-producto").value));
+        if (!producto) return;
+        const cantidad = Math.max(0, Number(linea.querySelector(".presupuesto-pos-cantidad").value || 0));
+        const descuento = Math.max(0, Number(linea.querySelector(".presupuesto-pos-descuento").value || 0));
+        const mayor = tipo === "mayoreo" && cantidad >= Number(producto.cantidad_minima_mayoreo);
+        const precio = mayor ? Number(producto.precio_mayoreo) : Number(producto.precio_detal);
+        subtotal += Math.max(0, precio * cantidad - descuento);
+    });
+    const descuento = Math.max(0, Number(document.getElementById("presupuestoPosDescuento").value || 0));
+    document.getElementById("presupuestoPosTotal").textContent = `$${fmt(Math.max(0, subtotal - descuento))}`;
+}
+
+async function verPresupuestoPos(presupuestoId) {
+    try {
+        const r = await fetch(`${API}/presupuestos/${presupuestoId}`, {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "No se pudo cargar el presupuesto");
+        const p = data.presupuesto;
+        const items = data.items.map(i =>
+            `<div class="ticket-linea"><span class="ticket-desc">${esc(i.nombre_snapshot)} × ${i.cantidad}</span><span class="ticket-monto">$${fmt(i.subtotal)}</span></div>`
+        ).join("");
+        document.getElementById("ticketOverlay").classList.remove("hidden");
+        document.getElementById("ticketAcciones").style.display = "none";
+        document.getElementById("ticketCopiaLabel").style.display = "none";
+        document.getElementById("ticketNumero").textContent = p.numero;
+        document.getElementById("ticketCajero").textContent = p.creado_por || "";
+        document.getElementById("ticketTipo").textContent = p.tipo_venta === "mayoreo" ? "Mayoreo" : "Por prenda";
+        document.getElementById("ticketMetodo").textContent = `Presupuesto · ${p.estado}`;
+        document.getElementById("ticketClienteRow").style.display = p.cliente_nombre ? "block" : "none";
+        document.getElementById("ticketCliente").textContent = p.cliente_nombre
+            ? `${p.cliente_nombre} · Cliente #${p.cliente_numero}` : "";
+        document.getElementById("ticketSaldoRow").style.display = "none";
+        document.getElementById("ticketLineas").innerHTML = items;
+        document.getElementById("ticketSubtotal").textContent = fmt(p.subtotal);
+        document.getElementById("ticketTotal").textContent = fmt(p.total);
+        document.getElementById("ticketArtics").textContent = data.items.reduce((sum, i) => sum + Number(i.cantidad), 0);
+        document.getElementById("ticketDescuentoRow").style.display = Number(p.descuento) > 0 ? "flex" : "none";
+        document.getElementById("ticketDescuento").textContent = `-${fmt(p.descuento)}`;
+        document.getElementById("ticketCambioRow").style.display = "none";
+        document.getElementById("ticketFecha").textContent = `Vigencia: ${p.vigencia_hasta || "Sin límite"}`;
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+async function editarPresupuestoPos(presupuestoId) {
+    document.getElementById("presupuestoPosListado").classList.add("hidden");
+    document.getElementById("presupuestoPosFormulario").classList.remove("hidden");
+    document.getElementById("presupuestoPosId").value = String(presupuestoId);
+    document.getElementById("presupuestoPosLineas").innerHTML = "";
+    try {
+        const r = await fetch(`${API}/presupuestos/${presupuestoId}`, {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "No se pudo cargar el presupuesto");
+        const p = data.presupuesto;
+        document.getElementById("presupuestoPosTipo").value = p.tipo_venta;
+        document.getElementById("presupuestoPosVigencia").value = p.vigencia_hasta || "";
+        document.getElementById("presupuestoPosDescuento").value = p.descuento;
+        document.getElementById("presupuestoPosNotas").value = p.notas || "";
+        data.items.forEach(item => agregarLineaPresupuestoPos({
+            producto_id: item.producto_id,
+            cantidad: item.cantidad,
+            descuento: item.descuento_linea,
+        }));
+    } catch (e) {
+        toast(e.message, "error");
+    }
+}
+
+async function guardarPresupuestoPos(event) {
+    event.preventDefault();
+    const id = document.getElementById("presupuestoPosId").value;
+    const items = [...document.querySelectorAll("#presupuestoPosLineas > div")].map(linea => ({
+        producto_id: Number(linea.querySelector(".presupuesto-pos-producto").value),
+        cantidad: Number(linea.querySelector(".presupuesto-pos-cantidad").value),
+        descuento: Number(linea.querySelector(".presupuesto-pos-descuento").value || 0),
+    })).filter(item => item.producto_id > 0);
+    if (!items.length) {
+        toast("Agrega al menos un producto", "error");
+        return;
+    }
+    const body = {
+        tipo_venta: document.getElementById("presupuestoPosTipo").value,
+        vigencia_hasta: document.getElementById("presupuestoPosVigencia").value || null,
+        descuento: Number(document.getElementById("presupuestoPosDescuento").value || 0),
+        notas: document.getElementById("presupuestoPosNotas").value.trim(),
+        items,
+    };
+    try {
+        const r = await fetch(`${API}/presupuestos${id ? `/${id}` : ""}`, {
+            method: id ? "PUT" : "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify(body),
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "No se pudo guardar el presupuesto");
+        toast(id ? "Presupuesto actualizado" : "Presupuesto creado", "success");
+        volverListadoPresupuestosPos();
+        buscarPresupuestosPos();
+    } catch (e) {
+        toast(e.message, "error");
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1244,6 +1450,8 @@ function onKeyDown(e) {
         const ticketAbierto = !document.getElementById("ticketOverlay").classList.contains("hidden");
         if (ticketAbierto) cerrarTicket();
         document.getElementById("resumenOverlay")?.classList.add("hidden");
+        const presupuestoAbierto = !document.getElementById("presupuestoPosOverlay").classList.contains("hidden");
+        if (presupuestoAbierto) cerrarPresupuestoPos();
         const historialAbierto = !document.getElementById("historialRecibosOverlay").classList.contains("hidden");
         if (historialAbierto) cerrarHistorialRecibos();
         else if (!ticketAbierto) focusScanner();
@@ -1270,6 +1478,14 @@ function fmt(n) {
         minimumFractionDigits: 0,
         maximumFractionDigits: 0,
     });
+}
+
+function esc(valor) {
+    return String(valor ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
 }
 
 function fmtMoney(n) {
