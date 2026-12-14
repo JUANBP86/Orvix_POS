@@ -65,9 +65,26 @@ sistema/
 │       └── pos.py          # Todos los endpoints /api/pos
 ├── static/
 │   ├── admin.css           # Estilos del backoffice
-│   ├── admin.js            # Lógica del backoffice
+│   ├── admin/              # JavaScript del backoffice por dominio
+│   │   ├── core.js
+│   │   ├── dashboard-reports.js
+│   │   ├── inventory.js
+│   │   ├── sales.js
+│   │   ├── budgets.js
+│   │   ├── cartera.js
+│   │   ├── clients.js
+│   │   ├── users-cash.js
+│   │   └── shared.js
 │   ├── pos.css             # Estilos del POS
-│   └── pos.js              # Lógica del POS
+│   └── pos/                # JavaScript del POS por dominio
+│       ├── core.js
+│       ├── catalog.js
+│       ├── cart.js
+│       ├── checkout.js
+│       ├── receipts.js
+│       ├── budgets.js
+│       ├── register.js
+│       └── keyboard-utils.js
 ├── templates/
 │   ├── admin.html          # Estructura principal del backoffice
 │   ├── index.html          # Estructura principal del POS

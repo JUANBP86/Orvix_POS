@@ -20,6 +20,14 @@
 {% include "admin/_cartera_drawer.html" %}
 {% include "admin/_cartera_payment_modal.html" %}
 {% include "admin/_toast.html" %}
-<script src="{{ url_for('static', filename='admin.js') }}?v=cliente-numero-1"></script>
+<script src="{{ url_for('static', filename='admin/core.js') }}?v=modules-1"></script>
+<script src="{{ url_for('static', filename='admin/dashboard-reports.js') }}?v=modules-1"></script>
+<script src="{{ url_for('static', filename='admin/inventory.js') }}?v=modules-1"></script>
+<script src="{{ url_for('static', filename='admin/sales.js') }}?v=modules-1"></script>
+<script src="{{ url_for('static', filename='admin/budgets.js') }}?v=modules-1"></script>
+<script src="{{ url_for('static', filename='admin/cartera.js') }}?v=modules-1"></script>
+<script src="{{ url_for('static', filename='admin/clients.js') }}?v=modules-1"></script>
+<script src="{{ url_for('static', filename='admin/users-cash.js') }}?v=modules-1"></script>
+<script src="{{ url_for('static', filename='admin/shared.js') }}?v=modules-1"></script>
 </body>
 </html>
