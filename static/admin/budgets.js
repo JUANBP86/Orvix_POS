@@ -130,7 +130,7 @@ async function abrirCotizacionPresupuestoAdmin(presupuestoId) {
         contenido.innerHTML = `
           <article class="print-document presupuesto-quote-document">
             <header class="presupuesto-quote-header">
-              <div class="presupuesto-quote-brand">VELO POS<small>COTIZACIONES</small></div>
+              <div class="presupuesto-quote-brand">ORVIX POS<small>COTIZACIONES</small></div>
               <div class="presupuesto-quote-title">
                 <h1>COTIZACIÓN</h1>
                 <strong>${esc(numero)}</strong>

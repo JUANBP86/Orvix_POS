@@ -1,12 +1,12 @@
 @echo off
 setlocal
-title Velo POS — Servidor
+title ORVIX POS — Servidor
 color 0A
 cls
 
 echo.
 echo  =============================================
-echo    VELO POS - Sistema de Punto de Venta
+echo    ORVIX POS - Sistema de Punto de Venta
 echo  =============================================
 echo.
 

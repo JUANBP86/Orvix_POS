@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════
-// admin.js — Backoffice Velo POS
+// admin.js — Backoffice ORVIX POS
 // ═══════════════════════════════════════════════════════════════
 
 const API = window.location.origin + "/api/pos";
