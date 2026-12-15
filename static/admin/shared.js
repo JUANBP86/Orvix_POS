@@ -18,8 +18,9 @@ function cerrarConfirm() {
 }
 
 document.getElementById("btnConfirmOk")?.addEventListener("click", () => {
+    const callback = _confirmCallback;
     cerrarConfirm();
-    if (_confirmCallback) _confirmCallback();
+    if (callback) callback();
 });
 
 // ═══════════════════════════════════════════════════════════════
