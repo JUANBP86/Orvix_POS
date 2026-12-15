@@ -125,29 +125,29 @@ function renderCarrito() {
         const etiqueta  = esMayoreo
             ? `<span class="badge-mayoreo">Mayoreo</span>`
             : `<span class="badge-detal">Detal</span>`;
-        const talla = item.talla ? `<span class="item-talla">${item.talla}${item.color ? " · " + item.color : ""}</span>` : "";
+        const talla = item.talla ? `<span class="item-talla">${escapeHtml(item.talla)}${item.color ? " · " + escapeHtml(item.color) : ""}</span>` : "";
 
         return `
         <div class="carrito-item">
             <div class="item-info">
-                <div class="item-nombre">${item.nombre} ${talla}</div>
+                <div class="item-nombre">${escapeHtml(item.nombre)} ${talla}</div>
                 <div class="item-precio-info">
                     ${etiqueta}
-                    <span class="item-precio-unit">$${fmt(item.precio_aplicado)} c/u</span>
+                    <span class="item-precio-unit">$${escapeHtml(fmt(item.precio_aplicado))} c/u</span>
                     ${tipoventa === "mayoreo" && item.cantidad < item.cantidad_minima_mayoreo
-                        ? `<span class="item-hint">Mayoreo desde ${item.cantidad_minima_mayoreo} uds</span>`
+                        ? `<span class="item-hint">Mayoreo desde ${Number(item.cantidad_minima_mayoreo)} uds</span>`
                         : ""}
                 </div>
             </div>
             <div class="qty-controls">
-                <button class="qty-btn del" onclick="cambiarCantidad(${item.producto_id}, -1)">−</button>
-                <span class="qty-val">${item.cantidad}</span>
-                <button class="qty-btn" onclick="cambiarCantidad(${item.producto_id}, 1)">+</button>
-                <button class="qty-btn del" onclick="quitarItem(${item.producto_id})" title="Quitar">
+                <button class="qty-btn del" onclick="cambiarCantidad(${Number(item.producto_id)}, -1)">−</button>
+                <span class="qty-val">${Number(item.cantidad)}</span>
+                <button class="qty-btn" onclick="cambiarCantidad(${Number(item.producto_id)}, 1)">+</button>
+                <button class="qty-btn del" onclick="quitarItem(${Number(item.producto_id)})" title="Quitar">
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:11px;height:11px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
                 </button>
             </div>
-            <div class="item-subtotal">$${fmt(item.subtotal)}</div>
+            <div class="item-subtotal">$${escapeHtml(fmt(item.subtotal))}</div>
         </div>`;
     }).join("");
 

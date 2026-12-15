@@ -188,6 +188,8 @@ def _migrar_abonos_cartera(conn):
 def _seed(app):
     """Inserta datos de ejemplo si las tablas están vacías."""
     import hashlib
+    import os
+    import random
 
     def sha256(pin: str) -> str:
         return hashlib.sha256(pin.encode()).hexdigest()
@@ -200,14 +202,24 @@ def _seed(app):
                 if cur.fetchone()["count"] > 0:
                     return  # ya sembrado
 
+                # Admin PIN: read from env or auto-generate
+                admin_pin = os.environ.get("ADMIN_PIN", "").strip()
+                if not admin_pin:
+                    admin_pin = str(random.randint(10000000, 99999999))
+                    click.echo("⚠️  ADMIN_PIN no configurado — PIN generado automáticamente: " + admin_pin)
+                    click.echo("⚠️  Guárdalo ahora. No se volverá a mostrar.")
+
                 # Usuarios
+                # Admin uses SHA-256 for initial seed; it will be transparently upgraded
+                # to bcrypt on first login (see check_pin in auth.py).
+                # Demo cashier PINs use non-obvious values to reduce risk in test envs.
                 cur.executemany(
                     """INSERT INTO usuarios_cajas (nombre, usuario, pin_hash, rol)
                        VALUES (%s, %s, %s, %s) ON CONFLICT (usuario) DO NOTHING""",
                     [
-                        ("Administrador", "admin",   sha256("1234"), "admin"),
-                        ("Cajero 1",      "cajero1", sha256("0000"), "cajero"),
-                        ("Cajero 2",      "cajero2", sha256("1111"), "cajero"),
+                        ("Administrador", "admin",   sha256(admin_pin), "admin"),
+                        ("Cajero 1",      "cajero1", sha256("0001"),    "cajero"),
+                        ("Cajero 2",      "cajero2", sha256("1001"),    "cajero"),
                     ],
                 )
 

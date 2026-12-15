@@ -44,11 +44,11 @@ async function mostrarTicket(ventaId, cambioVenta = 0, esCopia = false) {
         document.getElementById("ticketLineas").innerHTML = items.map(i => {
             const precio   = fmtTicket(i.precio_unitario);
             const suma     = fmtTicket(i.subtotal);
-            const nombre   = i.nombre.toUpperCase();
+            const nombre   = escapeHtml(i.nombre.toUpperCase());
             return `<div style="margin-bottom:4px;">
                 <div style="display:flex;justify-content:space-between;">
-                    <span>${i.cantidad}x${precio} ${nombre}</span>
-                    <span style="white-space:nowrap;margin-left:6px;">${suma}</span>
+                    <span>${escapeHtml(String(i.cantidad))}x${escapeHtml(precio)} ${nombre}</span>
+                    <span style="white-space:nowrap;margin-left:6px;">${escapeHtml(suma)}</span>
                 </div>
             </div>`;
         }).join("");

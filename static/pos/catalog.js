@@ -1,4 +1,15 @@
 // ── Catálogo de productos ─────────────────────────────────────
+
+// Escapa caracteres HTML para prevenir XSS en innerHTML
+function escapeHtml(str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
 let _catalogoCompleto = [];
 
 async function cargarCatalogo() {
@@ -64,17 +75,17 @@ function renderCatalogo(lista) {
     }
     grid.innerHTML = lista.map(p => {
         const sinStock = p.stock_actual <= 0;
-        const talla    = p.talla ? `<div class="prod-talla">Talla ${p.talla}${p.color ? ' · ' + p.color : ''}</div>` : '';
+        const talla    = p.talla ? `<div class="prod-talla">Talla ${escapeHtml(p.talla)}${p.color ? ' · ' + escapeHtml(p.color) : ''}</div>` : '';
         return `<div class="prod-card ${sinStock ? 'sin-stock' : ''}"
-                     data-barcode="${p.codigo_barras}">
-            <div class="prod-cat">${p.categoria || ''}</div>
-            <div class="prod-nombre">${p.nombre}</div>
+                     data-barcode="${escapeHtml(p.codigo_barras)}">
+            <div class="prod-cat">${escapeHtml(p.categoria || '')}</div>
+            <div class="prod-nombre">${escapeHtml(p.nombre)}</div>
             ${talla}
             <div class="prod-precios">
-                <span class="prod-precio-detal">$${fmt(p.precio_detal)}</span>
-                <span class="prod-precio-may">Mayoreo $${fmt(p.precio_mayoreo)} (×${p.cantidad_minima_mayoreo}+)</span>
+                <span class="prod-precio-detal">$${escapeHtml(fmt(p.precio_detal))}</span>
+                <span class="prod-precio-may">Mayoreo $${escapeHtml(fmt(p.precio_mayoreo))} (×${escapeHtml(String(p.cantidad_minima_mayoreo))}+)</span>
             </div>
-            <div class="prod-stock">Stock: ${p.stock_actual} ${p.unidad || ''}</div>
+            <div class="prod-stock">Stock: ${escapeHtml(String(p.stock_actual))} ${escapeHtml(p.unidad || '')}</div>
         </div>`;
     }).join("");
 

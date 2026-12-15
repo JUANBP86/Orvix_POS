@@ -5,8 +5,8 @@ load_dotenv()
 
 
 class Config:
-    SECRET_KEY  = os.getenv("SECRET_KEY", "cambia-esta-clave-en-produccion")
-    JWT_SECRET  = os.getenv("JWT_SECRET",  "jwt-secret-cambiame")
+    SECRET_KEY  = os.environ["SECRET_KEY"]   # raises KeyError if missing — do not add a fallback
+    JWT_SECRET  = os.environ["JWT_SECRET"]   # raises KeyError if missing — do not add a fallback
     JWT_EXPIRY  = int(os.getenv("JWT_EXPIRY", 43200))
     DEBUG       = os.getenv("FLASK_DEBUG", "1") == "1"
 

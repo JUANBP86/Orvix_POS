@@ -10,6 +10,7 @@ import secrets
 import time
 from functools import wraps
 from flask import request, jsonify, current_app
+import bcrypt
 
 
 # ─────────────────────────────────────────────
@@ -47,7 +48,19 @@ def verify_token(token: str) -> dict | None:
         if not hmac.compare_digest(sig, _sign(f"{header}.{payload}", secret)):
             return None
         data = json.loads(base64.urlsafe_b64decode(payload + "=="))
+        # Validate claim types to reject forged tokens
+        if not isinstance(data.get("sub"), int):
+            return None
+        if not isinstance(data.get("nombre"), str):
+            return None
+        if data.get("rol") not in ("admin", "cajero"):
+            return None
+        if not isinstance(data.get("exp"), (int, float)):
+            return None
         if data["exp"] < time.time():
+            return None
+        # If a 'type' claim is present it must equal "access"
+        if "type" in data and data["type"] != "access":
             return None
         return data
     except Exception:
@@ -103,4 +116,24 @@ def admin_required(f):
 # ─────────────────────────────────────────────
 
 def hash_pin(pin: str) -> str:
-    return hashlib.sha256(pin.encode()).hexdigest()
+    """Hash a PIN with bcrypt. Returns the hash as a str for DB storage."""
+    return bcrypt.hashpw(pin.encode("utf-8"), bcrypt.gensalt()).decode()
+
+
+def check_pin(pin: str, stored_hash: str) -> bool:
+    """
+    Verify a PIN against a stored hash.
+    Handles bcrypt hashes (new, start with $2b$ or $2y$) and legacy SHA-256
+    hashes (exactly 64 hex chars). The len==64 heuristic is safe because
+    bcrypt.hashpw with gensalt() always produces 60-char output.
+    """
+    if len(stored_hash) == 64:
+        # Legacy SHA-256 (no salt) — verify and let the login route upgrade to bcrypt
+        return hmac.compare_digest(
+            hashlib.sha256(pin.encode("utf-8")).hexdigest(),
+            stored_hash,
+        )
+    try:
+        return bcrypt.checkpw(pin.encode("utf-8"), stored_hash.encode("utf-8"))
+    except Exception:
+        return False

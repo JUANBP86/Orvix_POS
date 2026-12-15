@@ -234,12 +234,19 @@ ALTER TABLE cierres_caja DROP COLUMN IF EXISTS total_tarjeta;
 -- =============================================================
 -- SEED
 -- =============================================================
+-- NOTE: User seeding has been removed from this script.
+-- Hardcoded PINs (including admin PIN 1234) are a security risk.
+-- Use `flask init-db` instead, which reads ADMIN_PIN from .env
+-- and generates a random PIN if none is configured.
+-- `flask init-db` is the only supported seeding path for usuarios_cajas.
+--
+-- If you must seed directly via psql, substitute a bcrypt or sha256
+-- hash of your chosen PIN manually:
+--   Example (replace XXXXXXXXXXXXXXXX with the sha256 hex of your chosen PIN):
+--   INSERT INTO usuarios_cajas (nombre, usuario, pin_hash, rol) VALUES
+--     ('Administrador', 'admin', 'XXXXXXXXXXXXXXXX', 'admin')
+--   ON CONFLICT (usuario) DO NOTHING;
 
-INSERT INTO usuarios_cajas (nombre, usuario, pin_hash, rol) VALUES
-    ('Administrador', 'admin',   encode(digest('1234', 'sha256'), 'hex'), 'admin'),
-    ('Cajero 1',      'cajero1', encode(digest('0000', 'sha256'), 'hex'), 'cajero'),
-    ('Cajero 2',      'cajero2', encode(digest('1111', 'sha256'), 'hex'), 'cajero')
-ON CONFLICT (usuario) DO NOTHING;
 
 INSERT INTO categorias (nombre) VALUES
     ('Camisetas'), ('Pantalones'), ('Vestidos'), ('Ropa Interior'),

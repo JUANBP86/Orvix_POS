@@ -48,11 +48,44 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
 from zipfile import BadZipFile
 from ..database import get_db
-from ..auth import login_required, admin_required, generate_token, hash_pin
+from ..auth import login_required, admin_required, generate_token, hash_pin, check_pin
 
 pos_bp = Blueprint("pos", __name__)
 MAX_COMPROBANTE_SIZE = 8 * 1024 * 1024
 COMPROBANTE_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+
+# ─────────────────────────────────────────────
+# In-memory rate limiting for login endpoint
+# NOTE: Resets on server restart; not safe for multi-worker deployments.
+# If you switch to gunicorn multi-worker, replace with Redis-backed rate limiting.
+# ─────────────────────────────────────────────
+import threading
+import time as _time
+
+_failed_attempts: dict = {}
+_attempts_lock = threading.Lock()
+_RATE_WINDOW   = 300   # 5 minutes in seconds
+_RATE_MAX      = 5     # max failed attempts before lockout
+
+
+def _is_rate_limited(ip: str) -> bool:
+    now = _time.time()
+    with _attempts_lock:
+        timestamps = _failed_attempts.get(ip, [])
+        recent = [t for t in timestamps if now - t < _RATE_WINDOW]
+        _failed_attempts[ip] = recent
+        return len(recent) >= _RATE_MAX
+
+
+def _record_failed_attempt(ip: str) -> None:
+    now = _time.time()
+    with _attempts_lock:
+        _failed_attempts.setdefault(ip, []).append(now)
+
+
+def _clear_failed_attempts(ip: str) -> None:
+    with _attempts_lock:
+        _failed_attempts.pop(ip, None)
 
 
 def _leer_comprobante_cartera(archivo):
@@ -93,19 +126,37 @@ def login():
     if not usuario or not pin:
         return jsonify({"error": "usuario y pin son requeridos"}), 400
 
+    # Rate limiting — NOTE: request.remote_addr is the direct TCP client IP.
+    # If this app is behind a reverse proxy, this will be the proxy's IP.
+    client_ip = request.remote_addr
+    if _is_rate_limited(client_ip):
+        return jsonify({"error": "Demasiados intentos. Espera 5 minutos."}), 429
+
     db = get_db()
     with db.cursor() as cur:
         cur.execute(
-            """SELECT id, nombre, rol
+            """SELECT id, nombre, rol, pin_hash
                FROM   usuarios_cajas
-               WHERE  usuario = %s AND pin_hash = %s AND activo = TRUE""",
-            (usuario, hash_pin(pin)),
+               WHERE  usuario = %s AND activo = TRUE""",
+            (usuario,),
         )
         user = cur.fetchone()
 
-    if not user:
+    if not user or not check_pin(pin, user["pin_hash"]):
+        _record_failed_attempt(client_ip)
         return jsonify({"error": "Credenciales incorrectas"}), 401
 
+    # Transparent bcrypt upgrade for legacy SHA-256 hashes (len == 64)
+    if len(user["pin_hash"]) == 64:
+        new_hash = hash_pin(pin)
+        with db.cursor() as cur:
+            cur.execute(
+                "UPDATE usuarios_cajas SET pin_hash = %s WHERE id = %s",
+                (new_hash, user["id"]),
+            )
+        db.commit()
+
+    _clear_failed_attempts(client_ip)
     token = generate_token(user["id"], user["nombre"], user["rol"])
     return jsonify({
         "token": token,
@@ -2000,57 +2051,121 @@ def anular_venta(venta_id: int):
 @login_required
 def ventas_hoy():
     """Resumen del día para el dashboard del backoffice."""
+    is_admin = request.user_rol == "admin"
+    uid      = request.user_id   # int, validated by verify_token
+
     db = get_db()
     with db.cursor() as cur:
-        cur.execute(
-            """SELECT
-                COUNT(*)                                                                      AS total_ventas,
-                COALESCE(SUM(CASE WHEN tipo_pago = 'contado' THEN total ELSE 0 END), 0)
-                  + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
-                              WHERE a.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date), 0)
-                                                                                              AS total_general,
-                COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'efectivo' THEN total ELSE 0 END), 0)
-                  + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
-                              WHERE a.metodo_pago = 'efectivo'
-                                AND a.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date), 0) AS efectivo,
-                COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'transferencia' THEN total ELSE 0 END), 0)
-                  + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
-                              WHERE a.metodo_pago = 'transferencia'
-                                AND a.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date), 0) AS transferencia,
-                COALESCE(SUM(CASE WHEN tipo_venta  = 'detal'         THEN total ELSE 0 END), 0) AS total_detal,
-                COALESCE(SUM(CASE WHEN tipo_venta  = 'mayoreo'       THEN total ELSE 0 END), 0) AS total_mayoreo
-               FROM ventas
-               WHERE fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date
-                 AND anulada = FALSE"""
-        )
+        fecha_hoy = "(NOW() AT TIME ZONE 'America/Bogota')::date"
+
+        if is_admin:
+            cur.execute(
+                f"""SELECT
+                    COUNT(*)                                                                      AS total_ventas,
+                    COALESCE(SUM(CASE WHEN tipo_pago = 'contado' THEN total ELSE 0 END), 0)
+                      + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
+                                  WHERE a.fecha::date = {fecha_hoy}), 0)
+                                                                                                  AS total_general,
+                    COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'efectivo' THEN total ELSE 0 END), 0)
+                      + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
+                                  WHERE a.metodo_pago = 'efectivo'
+                                    AND a.fecha::date = {fecha_hoy}), 0) AS efectivo,
+                    COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'transferencia' THEN total ELSE 0 END), 0)
+                      + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
+                                  WHERE a.metodo_pago = 'transferencia'
+                                    AND a.fecha::date = {fecha_hoy}), 0) AS transferencia,
+                    COALESCE(SUM(CASE WHEN tipo_venta  = 'detal'         THEN total ELSE 0 END), 0) AS total_detal,
+                    COALESCE(SUM(CASE WHEN tipo_venta  = 'mayoreo'       THEN total ELSE 0 END), 0) AS total_mayoreo
+                   FROM ventas
+                   WHERE fecha::date = {fecha_hoy}
+                     AND anulada = FALSE"""
+            )
+        else:
+            cur.execute(
+                f"""SELECT
+                    COUNT(*)                                                                      AS total_ventas,
+                    COALESCE(SUM(CASE WHEN tipo_pago = 'contado' THEN total ELSE 0 END), 0)
+                      + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
+                                  WHERE a.fecha::date = {fecha_hoy}
+                                    AND a.usuario_id = %s), 0)
+                                                                                                  AS total_general,
+                    COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'efectivo' THEN total ELSE 0 END), 0)
+                      + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
+                                  WHERE a.metodo_pago = 'efectivo'
+                                    AND a.fecha::date = {fecha_hoy}
+                                    AND a.usuario_id = %s), 0) AS efectivo,
+                    COALESCE(SUM(CASE WHEN tipo_pago = 'contado' AND metodo_pago = 'transferencia' THEN total ELSE 0 END), 0)
+                      + COALESCE((SELECT SUM(a.monto) FROM abonos_cartera a
+                                  WHERE a.metodo_pago = 'transferencia'
+                                    AND a.fecha::date = {fecha_hoy}
+                                    AND a.usuario_id = %s), 0) AS transferencia,
+                    COALESCE(SUM(CASE WHEN tipo_venta  = 'detal'         THEN total ELSE 0 END), 0) AS total_detal,
+                    COALESCE(SUM(CASE WHEN tipo_venta  = 'mayoreo'       THEN total ELSE 0 END), 0) AS total_mayoreo
+                   FROM ventas
+                   WHERE fecha::date = {fecha_hoy}
+                     AND anulada = FALSE
+                     AND usuario_id = %s""",
+                (uid, uid, uid, uid),
+            )
         resumen = cur.fetchone()
 
-        cur.execute(
-            """SELECT v.id, v.tipo_venta, v.tipo_pago, v.total, v.metodo_pago,
-                      to_char(v.fecha AT TIME ZONE 'America/Bogota', 'HH24:MI') AS hora,
-                      u.nombre AS cajero
-               FROM   ventas v
-               JOIN   usuarios_cajas u ON u.id = v.usuario_id
-               WHERE  v.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date
-                 AND  v.anulada = FALSE
-               ORDER  BY v.id DESC
-               LIMIT  20"""
-        )
+        if is_admin:
+            cur.execute(
+                f"""SELECT v.id, v.tipo_venta, v.tipo_pago, v.total, v.metodo_pago,
+                          to_char(v.fecha AT TIME ZONE 'America/Bogota', 'HH24:MI') AS hora,
+                          u.nombre AS cajero
+                   FROM   ventas v
+                   JOIN   usuarios_cajas u ON u.id = v.usuario_id
+                   WHERE  v.fecha::date = {fecha_hoy}
+                     AND  v.anulada = FALSE
+                   ORDER  BY v.id DESC
+                   LIMIT  20"""
+            )
+        else:
+            cur.execute(
+                f"""SELECT v.id, v.tipo_venta, v.tipo_pago, v.total, v.metodo_pago,
+                          to_char(v.fecha AT TIME ZONE 'America/Bogota', 'HH24:MI') AS hora,
+                          u.nombre AS cajero
+                   FROM   ventas v
+                   JOIN   usuarios_cajas u ON u.id = v.usuario_id
+                   WHERE  v.fecha::date = {fecha_hoy}
+                     AND  v.anulada = FALSE
+                     AND  v.usuario_id = %s
+                   ORDER  BY v.id DESC
+                   LIMIT  20""",
+                (uid,),
+            )
         ultimas = cur.fetchall()
 
         # Productos más vendidos hoy
-        cur.execute(
-            """SELECT dv.nombre_snapshot AS nombre,
-                      SUM(dv.cantidad)   AS unidades,
-                      SUM(dv.subtotal)   AS total
-               FROM   detalle_ventas dv
-               JOIN   ventas v ON v.id = dv.venta_id
-               WHERE  v.fecha::date = (NOW() AT TIME ZONE 'America/Bogota')::date
-                 AND  v.anulada = FALSE
-               GROUP  BY dv.nombre_snapshot
-               ORDER  BY unidades DESC
-               LIMIT  5"""
-        )
+        if is_admin:
+            cur.execute(
+                f"""SELECT dv.nombre_snapshot AS nombre,
+                          SUM(dv.cantidad)   AS unidades,
+                          SUM(dv.subtotal)   AS total
+                   FROM   detalle_ventas dv
+                   JOIN   ventas v ON v.id = dv.venta_id
+                   WHERE  v.fecha::date = {fecha_hoy}
+                     AND  v.anulada = FALSE
+                   GROUP  BY dv.nombre_snapshot
+                   ORDER  BY unidades DESC
+                   LIMIT  5"""
+            )
+        else:
+            cur.execute(
+                f"""SELECT dv.nombre_snapshot AS nombre,
+                          SUM(dv.cantidad)   AS unidades,
+                          SUM(dv.subtotal)   AS total
+                   FROM   detalle_ventas dv
+                   JOIN   ventas v ON v.id = dv.venta_id
+                   WHERE  v.fecha::date = {fecha_hoy}
+                     AND  v.anulada = FALSE
+                     AND  v.usuario_id = %s
+                   GROUP  BY dv.nombre_snapshot
+                   ORDER  BY unidades DESC
+                   LIMIT  5""",
+                (uid,),
+            )
         top_productos = cur.fetchall()
 
     return jsonify({
