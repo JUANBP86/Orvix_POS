@@ -37,36 +37,35 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
         </div>
 
         <div class="table-wrap">
-          <div class="table-toolbar">
-            <span class="table-toolbar-title"></span>
-            <!-- Búsqueda -->
-            <input class="inp" style="width:200px;" placeholder="🔍 Buscar…" id="invBusqueda"
-                   value="${esc(q)}" oninput="debounceBusqInv(this.value)">
-            <!-- Filtro categoría -->
-            <select class="inp" style="width:140px;" id="invCatFiltro"
-                    onchange="aplicarFiltros()">
-              <option value="">Todas las categorías</option>
-              ${cats.map(c => `<option value="${esc(c)}" ${c===catFiltro?'selected':''}>${c}</option>`).join("")}
-            </select>
-            <!-- Filtro bodega -->
-            <select class="inp" style="width:160px;" id="invBodegaFiltro"
-                    onchange="aplicarFiltros()">
-              <option value="">Todas las bodegas</option>
-              ${_bodegas.map(b => `<option value="${b.id}">${esc(b.nombre)}</option>`).join("")}
-            </select>
-            <label style="display:flex;align-items:center;gap:5px;font-size:.78rem;color:var(--muted);cursor:pointer;">
-              <input type="checkbox" id="invSoloActivos" ${soloActivos?'checked':''}
-                     onchange="aplicarFiltros()">
-              Solo activos
-            </label>
-            <!-- Vista toggle -->
-            <div class="btn-group" role="group" aria-label="Vista">
-              <button id="btnVistaTabla" class="btn btn-sm btn-primary" onclick="cambiarVista('tabla')" title="Vista tabla">☰ Tabla</button>
-              <button id="btnVistaBodegas" class="btn btn-sm btn-ghost" onclick="cambiarVista('bodegas')" title="Vista por bodegas">🏬 Bodegas</button>
+          <div class="table-toolbar" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem; margin-bottom:0;">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex:1; min-width:0;">
+              <input class="inp" style="width:200px;" placeholder="🔍 Buscar…" id="invBusqueda"
+                     value="${esc(q)}" oninput="debounceBusqInv(this.value)">
+              <select class="inp" style="width:140px;" id="invCatFiltro"
+                      onchange="aplicarFiltros()">
+                <option value="">Todas las categorías</option>
+                ${cats.map(c => `<option value="${esc(c)}" ${c===catFiltro?'selected':''}>${c}</option>`).join("")}
+              </select>
+              <select class="inp" style="width:160px;" id="invBodegaFiltro"
+                      onchange="aplicarFiltros()">
+                <option value="">Todas las bodegas</option>
+                ${_bodegas.map(b => `<option value="${b.id}">${esc(b.nombre)}</option>`).join("")}
+              </select>
+              <label style="display:flex;align-items:center;gap:5px;font-size:.78rem;color:var(--muted);cursor:pointer;">
+                <input type="checkbox" id="invSoloActivos" ${soloActivos?'checked':''}
+                       onchange="aplicarFiltros()">
+                Solo activos
+              </label>
+              <button class="btn btn-ghost btn-sm" type="button" onclick="abrirGestionBodegas()">⚙️ Gestionar bodegas</button>
+              <button class="btn btn-ghost btn-sm" type="button" onclick="abrirImportacionProductos()">↑ Importar CSV/XLSX</button>
             </div>
-            <button class="btn btn-ghost btn-sm" type="button" onclick="abrirGestionBodegas()">⚙️ Gestionar bodegas</button>
-            <button class="btn btn-ghost btn-sm" type="button" onclick="abrirImportacionProductos()">↑ Importar CSV/XLSX</button>
-            <button class="btn btn-success btn-sm" onclick="abrirModalProducto()">+ Nuevo producto</button>
+            <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+              <div class="btn-group" role="group" aria-label="Vista">
+                <button id="btnVistaTabla" class="btn btn-sm btn-primary" onclick="cambiarVista('tabla')" title="Vista tabla">☰ Tabla</button>
+                <button id="btnVistaBodegas" class="btn btn-sm btn-ghost" onclick="cambiarVista('bodegas')" title="Vista por bodegas">🏬 Bodegas</button>
+              </div>
+              <button class="btn btn-success btn-sm" onclick="abrirModalProducto()">+ Nuevo producto</button>
+            </div>
           </div>
 
           <div id="inventario-tabla-view">
@@ -213,29 +212,35 @@ function renderVistaBodegas() {
         contenedor.innerHTML = `<p style="color:var(--muted);padding:20px;">No hay bodegas activas.</p>`;
         return;
     }
+    const formatCOP = (val) => new Intl.NumberFormat('es-CO', {style:'currency', currency:'COP', maximumFractionDigits:0}).format(val || 0);
     contenedor.innerHTML = `
-      <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-4" style="margin-top:4px;">
+      <div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:1.25rem; margin-top:1.25rem;">
         ${_bodegas.map(b => `
-          <div class="col">
-            <div class="card h-100 shadow-sm">
-              <div class="card-body">
-                <h5 class="card-title">${esc(b.nombre)}</h5>
-                <p class="card-text" style="font-size:.78rem;color:var(--muted);">
-                  ${esc(b.codigo)}${b.principal ? " · <span class='badge badge-green'>Principal</span>" : ""}
-                </p>
-                <ul class="list-unstyled mb-3" style="font-size:.85rem;">
-                  <li>📦 <strong>${fmt(b.total_referencias)}</strong> referencias (SKUs con stock)</li>
-                  <li>🔢 <strong>${fmt(b.total_unidades)}</strong> unidades totales</li>
-                  <li>💰 <strong>$${fmt(b.valor_inventario)}</strong> valor inventario</li>
-                </ul>
+          <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:1.25rem; box-shadow:0 1px 3px rgba(0,0,0,0.05); display:flex; flex-direction:column; justify-content:space-between;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:0.5rem;">
+              <div>
+                <div style="font-weight:600; font-size:1rem; color:#1e293b;">${esc(b.nombre)}</div>
+                <div style="font-size:0.75rem; color:#94a3b8; margin-top:2px;">${esc(b.codigo)}</div>
               </div>
-              <div class="card-footer bg-transparent border-0">
-                <button class="btn btn-sm btn-ghost w-100"
-                        onclick="filtrarPorBodega(${b.id})">
-                  Ver detalle →
-                </button>
+              ${b.principal ? '<span style="background:#eff6ff; color:#3b82f6; font-size:0.7rem; font-weight:600; padding:2px 8px; border-radius:20px;">Principal</span>' : ''}
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:0.5rem; margin:1rem 0; padding:0.75rem; background:#f8fafc; border-radius:8px;">
+              <div style="text-align:center;">
+                <div style="font-size:1.25rem; font-weight:700; color:#1e293b;">${b.total_referencias}</div>
+                <div style="font-size:0.7rem; color:#64748b; margin-top:2px;">Referencias</div>
+              </div>
+              <div style="text-align:center;">
+                <div style="font-size:1.25rem; font-weight:700; color:#1e293b;">${b.total_unidades}</div>
+                <div style="font-size:0.7rem; color:#64748b; margin-top:2px;">Stock total</div>
+              </div>
+              <div style="text-align:center;">
+                <div style="font-size:1rem; font-weight:700; color:#1e293b;">${formatCOP(b.valor_inventario)}</div>
+                <div style="font-size:0.7rem; color:#64748b; margin-top:2px;">Valorizado</div>
               </div>
             </div>
+            <button onclick="filtrarPorBodega(${b.id})" style="width:100%; border:1px solid #cbd5e1; background:#fff; border-radius:6px; padding:0.5rem 1rem; font-weight:500; color:#475569; cursor:pointer; transition:background 0.15s;" onmouseover="this.style.background='#f1f5f9'" onmouseout="this.style.background='#fff'">
+              Ver detalle &rarr;
+            </button>
           </div>`).join("")}
       </div>`;
 }
