@@ -2,6 +2,8 @@
 // INVENTARIO
 // ═══════════════════════════════════════════════════════════════
 
+let _bodegas = [];
+
 async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
     const main = document.getElementById("mainContent");
     main.innerHTML = spinner("Cargando inventario…");
@@ -11,7 +13,13 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
         if (q)        url += `&q=${encodeURIComponent(q)}`;
         if (catFiltro) url += `&categoria=${encodeURIComponent(catFiltro)}`;
 
-        _productos = await api("GET", url);
+        const [productosData, bodegasData] = await Promise.all([
+            api("GET", url),
+            api("GET", "/bodegas-inventario"),
+        ]);
+        _productos = productosData;
+        _bodegas   = bodegasData.bodegas || [];
+
         const cats = [...new Set(_productos.map(p => p.categoria).filter(Boolean))].sort();
         _actualizarDatalistCategorias(cats);
 
@@ -29,75 +37,200 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
                    value="${esc(q)}" oninput="debounceBusqInv(this.value)">
             <!-- Filtro categoría -->
             <select class="inp" style="width:140px;" id="invCatFiltro"
-                    onchange="renderInventario(document.getElementById('invBusqueda').value, this.value, document.getElementById('invSoloActivos').checked)">
+                    onchange="aplicarFiltros()">
               <option value="">Todas las categorías</option>
               ${cats.map(c => `<option value="${esc(c)}" ${c===catFiltro?'selected':''}>${c}</option>`).join("")}
             </select>
+            <!-- Filtro bodega -->
+            <select class="inp" style="width:160px;" id="invBodegaFiltro"
+                    onchange="aplicarFiltros()">
+              <option value="">Todas las bodegas</option>
+              ${_bodegas.map(b => `<option value="${b.id}">${esc(b.nombre)}</option>`).join("")}
+            </select>
             <label style="display:flex;align-items:center;gap:5px;font-size:.78rem;color:var(--muted);cursor:pointer;">
               <input type="checkbox" id="invSoloActivos" ${soloActivos?'checked':''}
-                     onchange="renderInventario(document.getElementById('invBusqueda').value,
-                               document.getElementById('invCatFiltro').value, this.checked)">
+                     onchange="aplicarFiltros()">
               Solo activos
             </label>
-            <button class="btn btn-ghost btn-sm" type="button" onclick="abrirGestionBodegas()">🏬 Bodegas</button>
+            <!-- Vista toggle -->
+            <div class="btn-group" role="group" aria-label="Vista">
+              <button id="btnVistaTabla" class="btn btn-sm btn-primary" onclick="cambiarVista('tabla')" title="Vista tabla">☰ Tabla</button>
+              <button id="btnVistaBodegas" class="btn btn-sm btn-ghost" onclick="cambiarVista('bodegas')" title="Vista por bodegas">🏬 Bodegas</button>
+            </div>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="abrirGestionBodegas()">⚙️ Gestionar bodegas</button>
             <button class="btn btn-ghost btn-sm" type="button" onclick="abrirImportacionProductos()">↑ Importar CSV/XLSX</button>
             <button class="btn btn-success btn-sm" onclick="abrirModalProducto()">+ Nuevo producto</button>
           </div>
 
-          <div style="overflow-x:auto;">
-          <table>
-            <thead><tr>
-              <th>Código</th><th>Nombre</th><th>Categoría</th>
-              <th>P. Detal</th><th>P. Mayoreo</th><th>Mín. May.</th>
-              <th>Costo (COP)</th><th>Stock</th><th>Estado</th><th>Acciones</th>
-            </tr></thead>
-            <tbody>
-              ${_productos.length ? _productos.map(p => `
-              <tr class="${p.stock_actual <= p.stock_minimo && p.activo ? 'low-stock' : ''}">
-                <td style="font-family:monospace;font-size:.75rem;color:var(--muted);">${p.codigo_barras}</td>
-                <td><strong>${p.nombre}</strong>
-                    ${p.referencia ? `<div style="font-size:.65rem;color:var(--muted);">${p.referencia}</div>` : ''}</td>
-                <td><span class="badge badge-gray">${p.categoria || '—'}</span></td>
-                <td style="font-weight:700;color:var(--success);">$${fmt(p.precio_detal)}</td>
-                <td style="color:var(--warning);">$${fmt(p.precio_mayoreo)}</td>
-                <td style="color:var(--muted);">×${p.cantidad_minima_mayoreo}</td>
-                <td style="color:var(--muted);">$${fmt(p.costo)}</td>
-                <td>
-                  <span class="badge ${p.stock_actual === 0 ? 'badge-red' : p.stock_actual <= p.stock_minimo ? 'badge-yellow' : 'badge-green'}">
-                    ${p.stock_actual} ${p.unidad}
-                  </span>
-                </td>
-                <td><span class="badge ${p.activo ? 'badge-green' : 'badge-red'}">${p.activo ? 'Activo' : 'Inactivo'}</span></td>
-                <td>
-                  <div class="td-actions">
-                    <button class="btn btn-ghost btn-sm" onclick="abrirModalProducto(${p.id})" title="Editar">✏️</button>
-                    <button class="btn btn-ghost btn-sm" onclick="confirmarAccion(
-                      '${p.activo ? 'Desactivar' : 'Reactivar'} producto',
-                      '¿${p.activo ? 'Desactivar' : 'Reactivar'} <strong>${esc(p.nombre)}</strong>?',
-                      () => toggleProducto(${p.id}, ${p.activo})
-                    )" title="${p.activo ? 'Desactivar' : 'Reactivar'}">
-                      ${p.activo ? '🗑️' : '♻️'}
-                    </button>
-                  </div>
-                </td>
-              </tr>`).join("") : `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--muted);">Sin productos</td></tr>`}
-            </tbody>
-          </table>
+          <div id="inventario-tabla-view">
+            <div style="overflow-x:auto;">
+            <table id="invTabla">
+              <thead><tr>
+                <th>Código</th><th>Nombre</th><th>Categoría</th>
+                <th>Bodega</th>
+                <th>P. Detal</th><th>P. Mayoreo</th><th>Mín. May.</th>
+                <th>Costo (COP)</th><th>Stock</th><th>Estado</th><th>Acciones</th>
+              </tr></thead>
+              <tbody id="invTbody">
+                ${_renderFilasProductos(_productos)}
+              </tbody>
+            </table>
+            </div>
           </div>
+          <div id="inventario-bodegas-view" class="hidden"></div>
         </div>`;
 
         // Debounce para búsqueda
         window._invDebounce = null;
         window.debounceBusqInv = (val) => {
             clearTimeout(window._invDebounce);
-            window._invDebounce = setTimeout(() => {
-                renderInventario(val,
-                    document.getElementById("invCatFiltro")?.value || "",
-                    document.getElementById("invSoloActivos")?.checked ?? true);
-            }, 350);
+            window._invDebounce = setTimeout(() => aplicarFiltros(), 350);
         };
     } catch (e) {
         main.innerHTML = errorState(e.message);
+    }
+}
+
+// ── Helpers de filtrado y renderizado de filas ──────────────────
+
+function _renderFilasProductos(lista) {
+    if (!lista.length) {
+        return `<tr><td colspan="11" style="text-align:center;padding:24px;color:var(--muted);">Sin productos</td></tr>`;
+    }
+    return lista.map(p => {
+        const bodegas    = p.bodegas || [];
+        const conStock   = bodegas.filter(b => b.stock > 0);
+        const bodegaLabel = conStock.length === 0
+            ? '—'
+            : conStock.length === 1
+                ? esc(conStock[0].bodega_nombre)
+                : 'Múltiples';
+        return `
+        <tr class="${p.stock_actual <= p.stock_minimo && p.activo ? 'low-stock' : ''}">
+          <td style="font-family:monospace;font-size:.75rem;color:var(--muted);">${p.codigo_barras}</td>
+          <td><strong>${p.nombre}</strong>
+              ${p.referencia ? `<div style="font-size:.65rem;color:var(--muted);">${p.referencia}</div>` : ''}</td>
+          <td><span class="badge badge-gray">${p.categoria || '—'}</span></td>
+          <td><span class="badge badge-gray">${bodegaLabel}</span></td>
+          <td style="font-weight:700;color:var(--success);">$${fmt(p.precio_detal)}</td>
+          <td style="color:var(--warning);">$${fmt(p.precio_mayoreo)}</td>
+          <td style="color:var(--muted);">×${p.cantidad_minima_mayoreo}</td>
+          <td style="color:var(--muted);">$${fmt(p.costo)}</td>
+          <td>
+            <span class="badge ${p.stock_actual === 0 ? 'badge-red' : p.stock_actual <= p.stock_minimo ? 'badge-yellow' : 'badge-green'}">
+              ${p.stock_actual} ${p.unidad}
+            </span>
+          </td>
+          <td><span class="badge ${p.activo ? 'badge-green' : 'badge-red'}">${p.activo ? 'Activo' : 'Inactivo'}</span></td>
+          <td>
+            <div class="td-actions">
+              <button class="btn btn-ghost btn-sm" onclick="abrirModalProducto(${p.id})" title="Editar">✏️</button>
+              <button class="btn btn-ghost btn-sm" onclick="confirmarAccion(
+                '${p.activo ? 'Desactivar' : 'Reactivar'} producto',
+                '¿${p.activo ? 'Desactivar' : 'Reactivar'} <strong>${esc(p.nombre)}</strong>?',
+                () => toggleProducto(${p.id}, ${p.activo})
+              )" title="${p.activo ? 'Desactivar' : 'Reactivar'}">
+                ${p.activo ? '🗑️' : '♻️'}
+              </button>
+            </div>
+          </td>
+        </tr>`;
+    }).join("");
+}
+
+function aplicarFiltros() {
+    const q        = document.getElementById("invBusqueda")?.value || "";
+    const cat      = document.getElementById("invCatFiltro")?.value || "";
+    const activos  = document.getElementById("invSoloActivos")?.checked ?? true;
+    const bodegaId = document.getElementById("invBodegaFiltro")?.value || "";
+
+    let lista = _productos;
+    if (activos)  lista = lista.filter(p => p.activo);
+    if (!activos) lista = lista.filter(p => !p.activo);
+    if (q) {
+        const qLow = q.toLowerCase();
+        lista = lista.filter(p =>
+            p.nombre.toLowerCase().includes(qLow) ||
+            (p.referencia || "").toLowerCase().includes(qLow) ||
+            p.codigo_barras.includes(q)
+        );
+    }
+    if (cat)      lista = lista.filter(p => p.categoria === cat);
+    if (bodegaId) {
+        const bid = Number(bodegaId);
+        lista = lista.filter(p =>
+            (p.bodegas || []).some(b => b.bodega_id === bid && b.stock > 0)
+        );
+    }
+
+    const tbody = document.getElementById("invTbody");
+    if (tbody) tbody.innerHTML = _renderFilasProductos(lista);
+}
+
+// ── Vista alternancia ────────────────────────────────────────────
+
+function cambiarVista(vista) {
+    const tablaBtn    = document.getElementById("btnVistaTabla");
+    const bodegasBtn  = document.getElementById("btnVistaBodegas");
+    const tablaView   = document.getElementById("inventario-tabla-view");
+    const bodegasView = document.getElementById("inventario-bodegas-view");
+    if (!tablaView || !bodegasView) return;
+    if (vista === "bodegas") {
+        tablaView.classList.add("hidden");
+        bodegasView.classList.remove("hidden");
+        if (tablaBtn)   tablaBtn.classList.replace("btn-primary", "btn-ghost");
+        if (bodegasBtn) bodegasBtn.classList.replace("btn-ghost", "btn-primary");
+        renderVistaBodegas();
+    } else {
+        bodegasView.classList.add("hidden");
+        tablaView.classList.remove("hidden");
+        if (bodegasBtn) bodegasBtn.classList.replace("btn-primary", "btn-ghost");
+        if (tablaBtn)   tablaBtn.classList.replace("btn-ghost", "btn-primary");
+    }
+}
+
+// ── Vista por bodegas (cards) ────────────────────────────────────
+
+function renderVistaBodegas() {
+    const contenedor = document.getElementById("inventario-bodegas-view");
+    if (!contenedor) return;
+    if (!_bodegas || !_bodegas.length) {
+        contenedor.innerHTML = `<p style="color:var(--muted);padding:20px;">No hay bodegas activas.</p>`;
+        return;
+    }
+    contenedor.innerHTML = `
+      <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-4" style="margin-top:4px;">
+        ${_bodegas.map(b => `
+          <div class="col">
+            <div class="card h-100 shadow-sm">
+              <div class="card-body">
+                <h5 class="card-title">${esc(b.nombre)}</h5>
+                <p class="card-text" style="font-size:.78rem;color:var(--muted);">
+                  ${esc(b.codigo)}${b.principal ? " · <span class='badge badge-green'>Principal</span>" : ""}
+                </p>
+                <ul class="list-unstyled mb-3" style="font-size:.85rem;">
+                  <li>📦 <strong>${fmt(b.total_referencias)}</strong> referencias (SKUs con stock)</li>
+                  <li>🔢 <strong>${fmt(b.total_unidades)}</strong> unidades totales</li>
+                  <li>💰 <strong>$${fmt(b.valor_inventario)}</strong> valor inventario</li>
+                </ul>
+              </div>
+              <div class="card-footer bg-transparent border-0">
+                <button class="btn btn-sm btn-ghost w-100"
+                        onclick="filtrarPorBodega(${b.id})">
+                  Ver detalle →
+                </button>
+              </div>
+            </div>
+          </div>`).join("")}
+      </div>`;
+}
+
+function filtrarPorBodega(bodegaId) {
+    cambiarVista("tabla");
+    const sel = document.getElementById("invBodegaFiltro");
+    if (sel) {
+        sel.value = String(bodegaId);
+        aplicarFiltros();
     }
 }
 
@@ -110,6 +243,8 @@ function abrirModalProducto(id = null) {
     // Limpiar
     document.getElementById("formProducto").reset();
     document.getElementById("prodId").value = "";
+
+    const bodegaGrupo = document.getElementById("prodBodegaGrupo");
 
     if (id) {
         const prod = _productos.find(p => p.id === id);
@@ -130,10 +265,19 @@ function abrirModalProducto(id = null) {
         document.getElementById("prodStockLabel").textContent = "Stock actual (solo movimientos)";
         document.getElementById("prodStockMin").value     = prod.stock_minimo;
         document.getElementById("prodDescripcion").value  = prod.descripcion  || "";
+        if (bodegaGrupo) bodegaGrupo.classList.add("hidden");
     } else {
         titulo.textContent = "Nuevo producto";
         document.getElementById("prodStock").readOnly = false;
         document.getElementById("prodStockLabel").textContent = "Stock inicial";
+        // Populate bodega select for new products
+        if (bodegaGrupo) {
+            bodegaGrupo.classList.remove("hidden");
+            document.getElementById("prodBodega").innerHTML =
+                _bodegas.map(b =>
+                    `<option value="${b.id}" ${b.principal ? "selected" : ""}>${esc(b.nombre)}</option>`
+                ).join("");
+        }
     }
     overlay.classList.remove("hidden");
     document.getElementById("prodCodigo").focus();
@@ -169,6 +313,8 @@ async function guardarProducto(e) {
             toast("Producto actualizado", "success");
         } else {
             payload.stock_actual = parseInt(document.getElementById("prodStock").value) || 0;
+            const bodegaVal = document.getElementById("prodBodega")?.value;
+            if (bodegaVal) payload.bodega_id = parseInt(bodegaVal);
             await api("POST", "/productos", payload);
             toast("Producto creado", "success");
         }

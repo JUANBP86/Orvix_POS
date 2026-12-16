@@ -284,7 +284,38 @@ def listar_productos():
         )
         rows = cur.fetchall()
 
-    return jsonify([dict(r) for r in rows])
+    productos = [dict(r) for r in rows]
+
+    if productos:
+        prod_ids = [p["id"] for p in productos]
+        db2 = get_db()
+        with db2.cursor() as cur2:
+            cur2.execute(
+                """SELECT ib.producto_id,
+                          ib.bodega_id,
+                          b.nombre AS bodega_nombre,
+                          ib.stock
+                   FROM   inventario_bodegas ib
+                   JOIN   bodegas b ON b.id = ib.bodega_id
+                   WHERE  ib.producto_id = ANY(%s)
+                   ORDER  BY b.principal DESC, b.nombre""",
+                (prod_ids,),
+            )
+            bodegas_rows = cur2.fetchall()
+
+        bodegas_map: dict = {}
+        for br in bodegas_rows:
+            bodegas_map.setdefault(br["producto_id"], []).append({
+                "bodega_id": br["bodega_id"],
+                "bodega_nombre": br["bodega_nombre"],
+                "stock": br["stock"],
+            })
+
+        for p in productos:
+            p["bodegas"] = bodegas_map.get(p["id"], [])
+            p["stock_total"] = sum(x["stock"] for x in p["bodegas"])
+
+    return jsonify(productos)
 
 
 def _leer_archivo_productos(file):
@@ -492,6 +523,29 @@ def listar_bodegas():
     return jsonify({"bodegas": [dict(b) for b in bodegas]})
 
 
+@pos_bp.route("/bodegas-inventario", methods=["GET"])
+@login_required
+def listar_bodegas_inventario():
+    """Devuelve bodegas activas con métricas de inventario."""
+    db = get_db()
+    with db.cursor() as cur:
+        cur.execute(
+            """SELECT b.id, b.codigo, b.nombre, b.principal, b.activa,
+                      COUNT(DISTINCT ib.producto_id)
+                          FILTER (WHERE ib.stock > 0)      AS total_referencias,
+                      COALESCE(SUM(ib.stock), 0)            AS total_unidades,
+                      COALESCE(SUM(ib.stock * p.costo), 0)  AS valor_inventario
+               FROM   bodegas b
+               LEFT JOIN inventario_bodegas ib ON ib.bodega_id = b.id
+               LEFT JOIN productos p            ON p.id = ib.producto_id AND p.activo = TRUE
+               WHERE  b.activa = TRUE
+               GROUP  BY b.id
+               ORDER  BY b.principal DESC, b.nombre"""
+        )
+        bodegas = cur.fetchall()
+    return jsonify({"bodegas": [dict(b) for b in bodegas]})
+
+
 @pos_bp.route("/bodegas", methods=["POST"])
 @login_required
 @admin_required
@@ -664,6 +718,53 @@ def registrar_movimiento_inventario():
     return jsonify({"message": "Movimiento registrado"})
 
 
+@pos_bp.route("/inventario/<int:prod_id>/bodega", methods=["PUT"])
+@login_required
+@admin_required
+def actualizar_stock_bodega(prod_id: int):
+    """UPSERT del stock de un producto en una bodega específica."""
+    d = request.get_json(silent=True) or {}
+    try:
+        bodega_id = int(d["bodega_id"])
+        stock = int(d["stock"])
+    except (KeyError, TypeError, ValueError):
+        return jsonify({"error": "bodega_id y stock son requeridos y deben ser enteros"}), 400
+    if stock < 0:
+        return jsonify({"error": "El stock no puede ser negativo"}), 400
+
+    db = get_db()
+    try:
+        with db.cursor() as cur:
+            cur.execute("SELECT id FROM productos WHERE id = %s", (prod_id,))
+            if not cur.fetchone():
+                return jsonify({"error": "Producto no encontrado"}), 404
+            cur.execute("SELECT id FROM bodegas WHERE id = %s AND activa = TRUE", (bodega_id,))
+            if not cur.fetchone():
+                return jsonify({"error": "Bodega no encontrada o inactiva"}), 404
+            cur.execute(
+                """INSERT INTO inventario_bodegas (producto_id, bodega_id, stock)
+                   VALUES (%s, %s, %s)
+                   ON CONFLICT (producto_id, bodega_id)
+                   DO UPDATE SET stock = EXCLUDED.stock, actualizado_en = NOW()""",
+                (prod_id, bodega_id, stock),
+            )
+            cur.execute(
+                """UPDATE productos
+                   SET stock_actual = (
+                       SELECT COALESCE(SUM(stock), 0)
+                       FROM inventario_bodegas
+                       WHERE producto_id = %s
+                   ), actualizado_en = NOW()
+                   WHERE id = %s""",
+                (prod_id, prod_id),
+            )
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        return jsonify({"error": str(error)}), 500
+    return jsonify({"message": "Stock actualizado"})
+
+
 @pos_bp.route("/productos", methods=["POST"])
 @login_required
 @admin_required
@@ -683,10 +784,22 @@ def crear_producto():
     db = get_db()
     try:
         with db.cursor() as cur:
-            cur.execute("SELECT id FROM bodegas WHERE principal=TRUE")
-            bodega = cur.fetchone()
-            if not bodega:
-                raise ValueError("No existe la bodega Principal")
+            # Determine which bodega to use: caller-specified or principal
+            bodega_id_param = d.get("bodega_id")
+            if bodega_id_param is not None:
+                try:
+                    bodega_id_param = int(bodega_id_param)
+                except (TypeError, ValueError):
+                    return jsonify({"error": "bodega_id inválido"}), 400
+                cur.execute("SELECT id FROM bodegas WHERE id = %s AND activa = TRUE", (bodega_id_param,))
+                bodega = cur.fetchone()
+                if not bodega:
+                    return jsonify({"error": "Bodega no encontrada o inactiva"}), 404
+            else:
+                cur.execute("SELECT id FROM bodegas WHERE principal=TRUE")
+                bodega = cur.fetchone()
+                if not bodega:
+                    raise ValueError("No existe la bodega Principal")
             categoria_id = _resolver_categoria(cur, d.get("categoria"))
             cur.execute(
                 """INSERT INTO productos
