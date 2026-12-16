@@ -396,6 +396,92 @@ def _normalizar_fila_producto(fila, numero_fila):
     }
 
 
+# ─────────────────────────────────────────────
+# Client-format Excel import helpers
+# ─────────────────────────────────────────────
+
+_TIPO_CATEGORIA_MAP: dict[str, str] = {
+    "SHORT":        "Shorts",
+    "PANTALON":     "Pantalones",
+    "BLUSA":        "Blusas",
+    "CONJUNTO":     "Conjuntos",
+    "VESTIDO":      "Vestidos",
+    "ENTERIZO":     "Enterizos",
+    "ENTRIZO":      "Enterizos",
+    "JEAN":         "Jeans",
+    "JEANS":        "Jeans",
+    "JENAS":        "Jeans",
+    "BERMUDA":      "Bermudas",
+    "BERUDA LARGA": "Bermudas",
+    "BURMUDA":      "Bermudas",
+    "CAPRI":        "Capris",
+    "LEGGIN":       "Leggings",
+    "FALDA":        "Faldas",
+    "CHAQUETA":     "Chaquetas",
+    "CHALECO":      "Chalecos",
+    "BUZO":         "Buzos",
+    "CAMISETA":     "Camisetas",
+}
+
+
+def _parse_num(val, campo: str, numero_fila: int) -> float:
+    if val is None or str(val).strip() == "":
+        return 0.0
+    try:
+        result = float(str(val).replace(",", "."))
+    except (TypeError, ValueError):
+        raise ValueError(f"Fila {numero_fila}: {campo} debe ser numérico")
+    if not math.isfinite(result):
+        raise ValueError(f"Fila {numero_fila}: {campo} debe ser finito")
+    if result < 0:
+        raise ValueError(f"Fila {numero_fila}: {campo} no puede ser negativo")
+    return round(result, 2)
+
+
+def _es_formato_cliente(filas: list) -> bool:
+    """Returns True if the rows look like the client Excel format."""
+    if not filas:
+        return False
+    claves = {str(k).strip().lower() for k in filas[0].keys() if k is not None}
+    return {"referencia", "precio final", "detal", "precio fabrica"}.issubset(claves)
+
+
+def _normalizar_fila_cliente(fila: dict, numero_fila: int) -> dict:
+    """Normalises one row from the client Excel format."""
+    raw_ref = str(fila.get("referencia") or "").strip()
+    codigo_barras = raw_ref.rstrip("* ").strip()
+    if not codigo_barras:
+        raise ValueError(f"Fila {numero_fila}: REFERENCIA es obligatoria")
+
+    tipo_raw = str(fila.get("tipo") or "").strip()
+    nombre = f"{tipo_raw.title()} {codigo_barras}".strip()
+    if not nombre:
+        raise ValueError(f"Fila {numero_fila}: TIPO y REFERENCIA son obligatorios")
+
+    precio_mayoreo = _parse_num(fila.get("precio final"), "PRECIO FINAL", numero_fila)
+    precio_detal   = _parse_num(fila.get("detal"),        "DETAL",         numero_fila)
+    costo          = _parse_num(fila.get("precio fabrica"), "PRECIO FABRICA", numero_fila)
+
+    raw_cant = fila.get("cantidad")
+    try:
+        stock_actual = int(float(raw_cant)) if raw_cant not in (None, "", "N/A") else 0
+    except (TypeError, ValueError):
+        raise ValueError(f"Fila {numero_fila}: CANTIDAD debe ser numérico")
+    if stock_actual < 0:
+        raise ValueError(f"Fila {numero_fila}: CANTIDAD no puede ser negativa")
+
+    return {
+        "codigo_barras":    codigo_barras,
+        "referencia":       codigo_barras,
+        "nombre":           nombre,
+        "categoria_nombre": _TIPO_CATEGORIA_MAP.get(tipo_raw.strip().upper(), "Otros"),
+        "precio_mayoreo":   precio_mayoreo,
+        "precio_detal":     precio_detal,
+        "costo":            costo,
+        "stock_actual":     stock_actual,
+    }
+
+
 @pos_bp.route("/productos/importar/previsualizar", methods=["POST"])
 @login_required
 @admin_required
@@ -410,6 +496,7 @@ def previsualizar_importacion_productos():
     if not filas:
         return jsonify({"error": "El archivo no contiene filas"}), 400
 
+    cliente_fmt = _es_formato_cliente(filas)
     validas = []
     errores = []
     codigos_vistos = set()
@@ -417,16 +504,25 @@ def previsualizar_importacion_productos():
     with db.cursor() as cur:
         for indice, fila in enumerate(filas, start=2):
             try:
-                producto = _normalizar_fila_producto(
-                    {str(k).strip().lower(): v for k, v in fila.items() if k is not None},
-                    indice,
-                )
-                if producto["codigo_barras"] in codigos_vistos:
-                    raise ValueError(f"Fila {indice}: código_barras duplicado dentro del archivo")
-                codigos_vistos.add(producto["codigo_barras"])
-                cur.execute("SELECT id FROM productos WHERE codigo_barras = %s", (producto["codigo_barras"],))
-                if cur.fetchone():
-                    raise ValueError(f"Fila {indice}: el código {producto['codigo_barras']} ya existe")
+                fila_norm = {str(k).strip().lower(): v for k, v in fila.items() if k is not None}
+                if cliente_fmt:
+                    producto = _normalizar_fila_cliente(fila_norm, indice)
+                    if producto["codigo_barras"] in codigos_vistos:
+                        raise ValueError(f"Fila {indice}: código duplicado en el archivo")
+                    codigos_vistos.add(producto["codigo_barras"])
+                    cur.execute("SELECT id FROM productos WHERE codigo_barras = %s",
+                                (producto["codigo_barras"],))
+                    existe = cur.fetchone() is not None
+                    producto["_accion"] = "actualizar" if existe else "insertar"
+                else:
+                    producto = _normalizar_fila_producto(fila_norm, indice)
+                    if producto["codigo_barras"] in codigos_vistos:
+                        raise ValueError(f"Fila {indice}: código_barras duplicado dentro del archivo")
+                    codigos_vistos.add(producto["codigo_barras"])
+                    cur.execute("SELECT id FROM productos WHERE codigo_barras = %s",
+                                (producto["codigo_barras"],))
+                    if cur.fetchone():
+                        raise ValueError(f"Fila {indice}: el código {producto['codigo_barras']} ya existe")
                 validas.append(producto)
             except ValueError as error:
                 errores.append({"fila": indice, "error": str(error)})
@@ -435,6 +531,7 @@ def previsualizar_importacion_productos():
         "errores": errores,
         "total_validas": len(validas),
         "total_errores": len(errores),
+        "formato": "cliente" if cliente_fmt else "estandar",
     })
 
 
@@ -450,8 +547,10 @@ def importar_productos():
     except (UnicodeDecodeError, InvalidFileException, ValueError, BadZipFile) as error:
         return jsonify({"error": str(error)}), 400
 
+    cliente_fmt = _es_formato_cliente(filas)
     db = get_db()
     insertados = 0
+    actualizados = 0
     errores = []
     codigos_vistos = set()
     try:
@@ -462,48 +561,89 @@ def importar_productos():
                 raise ValueError("No existe la bodega Principal")
             for indice, fila in enumerate(filas, start=2):
                 try:
-                    producto = _normalizar_fila_producto(
-                        {str(k).strip().lower(): v for k, v in fila.items() if k is not None},
-                        indice,
-                    )
-                    if producto["codigo_barras"] in codigos_vistos:
-                        raise ValueError(f"Fila {indice}: código_barras duplicado dentro del archivo")
-                    codigos_vistos.add(producto["codigo_barras"])
-                    cur.execute("SELECT id FROM productos WHERE codigo_barras = %s", (producto["codigo_barras"],))
-                    if cur.fetchone():
-                        raise ValueError(f"Fila {indice}: el código {producto['codigo_barras']} ya existe")
-                    categoria_id = _resolver_categoria(cur, producto["categoria"])
-                    cur.execute(
-                        """INSERT INTO productos
-                           (codigo_barras, referencia, nombre, descripcion, categoria_id,
-                            precio_detal, precio_mayoreo, cantidad_minima_mayoreo, costo,
-                            stock_actual, stock_minimo, unidad)
-                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                           RETURNING id""",
-                        (
-                            producto["codigo_barras"], producto["referencia"], producto["nombre"],
-                            producto["descripcion"], categoria_id, producto["precio_detal"],
-                            producto["precio_mayoreo"], producto["cantidad_minima_mayoreo"],
-                            producto["costo"], producto["stock_inicial"],
-                            producto["stock_minimo"], producto["unidad"],
-                        ),
-                    )
-                    producto_id = cur.fetchone()["id"]
-                    cur.execute(
-                        """INSERT INTO inventario_bodegas(producto_id, bodega_id, stock)
-                           VALUES (%s,%s,%s)
-                           ON CONFLICT (producto_id, bodega_id)
-                           DO UPDATE SET stock = EXCLUDED.stock, actualizado_en = NOW()""",
-                        (producto_id, bodega["id"], producto["stock_inicial"]),
-                    )
-                    insertados += 1
+                    fila_norm = {str(k).strip().lower(): v for k, v in fila.items() if k is not None}
+                    if cliente_fmt:
+                        producto = _normalizar_fila_cliente(fila_norm, indice)
+                        if producto["codigo_barras"] in codigos_vistos:
+                            raise ValueError(f"Fila {indice}: código duplicado en el archivo")
+                        codigos_vistos.add(producto["codigo_barras"])
+                        categoria_id = _resolver_categoria(cur, producto["categoria_nombre"])
+                        cur.execute(
+                            """INSERT INTO productos
+                                 (codigo_barras, referencia, nombre, categoria_id,
+                                  precio_detal, precio_mayoreo,
+                                  cantidad_minima_mayoreo, costo,
+                                  stock_actual, stock_minimo, unidad)
+                               VALUES (%s, %s, %s, %s, %s, %s, 6, %s, %s, 2, 'und')
+                               ON CONFLICT (codigo_barras) DO UPDATE
+                                 SET precio_detal    = EXCLUDED.precio_detal,
+                                     precio_mayoreo  = EXCLUDED.precio_mayoreo,
+                                     costo           = EXCLUDED.costo,
+                                     stock_actual    = EXCLUDED.stock_actual,
+                                     actualizado_en  = NOW()
+                               RETURNING id, (xmax = 0) AS inserted""",
+                            (
+                                producto["codigo_barras"],
+                                producto["referencia"],
+                                producto["nombre"],
+                                categoria_id,
+                                producto["precio_detal"],
+                                producto["precio_mayoreo"],
+                                producto["costo"],
+                                producto["stock_actual"],
+                            ),
+                        )
+                        row = cur.fetchone()
+                        if row["inserted"]:
+                            insertados += 1
+                        else:
+                            actualizados += 1
+                    else:
+                        producto = _normalizar_fila_producto(fila_norm, indice)
+                        if producto["codigo_barras"] in codigos_vistos:
+                            raise ValueError(f"Fila {indice}: código_barras duplicado dentro del archivo")
+                        codigos_vistos.add(producto["codigo_barras"])
+                        cur.execute("SELECT id FROM productos WHERE codigo_barras = %s", (producto["codigo_barras"],))
+                        if cur.fetchone():
+                            raise ValueError(f"Fila {indice}: el código {producto['codigo_barras']} ya existe")
+                        categoria_id = _resolver_categoria(cur, producto["categoria"])
+                        cur.execute(
+                            """INSERT INTO productos
+                               (codigo_barras, referencia, nombre, descripcion, categoria_id,
+                                precio_detal, precio_mayoreo, cantidad_minima_mayoreo, costo,
+                                stock_actual, stock_minimo, unidad)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                               RETURNING id""",
+                            (
+                                producto["codigo_barras"], producto["referencia"], producto["nombre"],
+                                producto["descripcion"], categoria_id, producto["precio_detal"],
+                                producto["precio_mayoreo"], producto["cantidad_minima_mayoreo"],
+                                producto["costo"], producto["stock_inicial"],
+                                producto["stock_minimo"], producto["unidad"],
+                            ),
+                        )
+                        producto_id = cur.fetchone()["id"]
+                        cur.execute(
+                            """INSERT INTO inventario_bodegas(producto_id, bodega_id, stock)
+                               VALUES (%s,%s,%s)
+                               ON CONFLICT (producto_id, bodega_id)
+                               DO UPDATE SET stock = EXCLUDED.stock, actualizado_en = NOW()""",
+                            (producto_id, bodega["id"], producto["stock_inicial"]),
+                        )
+                        insertados += 1
                 except ValueError as error:
                     errores.append({"fila": indice, "error": str(error)})
         db.commit()
     except ValueError as error:
         db.rollback()
         return jsonify({"error": str(error)}), 400
-    return jsonify({"message": f"{insertados} producto(s) importado(s)", "insertados": insertados, "errores": errores})
+    return jsonify({
+        "message": f"{insertados} producto(s) importado(s), {actualizados} actualizado(s)",
+        "insertados": insertados,
+        "importados": insertados,
+        "actualizados": actualizados,
+        "errores": errores,
+    })
 
 
 @pos_bp.route("/bodegas", methods=["GET"])

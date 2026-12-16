@@ -491,7 +491,9 @@ async function confirmarImportacionProductos() {
         });
         const data = await r.json();
         if (!r.ok) throw new Error(data.error || "No se pudo importar");
-        resumen.textContent = `${data.insertados} producto(s) importado(s) · ${data.errores.length} omitido(s)`;
+        const importados   = data.importados  ?? data.insertados ?? 0;
+        const actualizados = data.actualizados ?? 0;
+        resumen.textContent = `${importados} producto(s) nuevos · ${actualizados} actualizado(s) · ${data.errores.length} omitido(s)`;
         document.getElementById("productosImportacionErrores").innerHTML = data.errores.length
             ? data.errores.map(e =>
                 `<div style="margin-top:5px;padding:6px;border:1px solid #fecaca;border-radius:6px;color:#b91c1c;">${esc(e.error)}</div>`

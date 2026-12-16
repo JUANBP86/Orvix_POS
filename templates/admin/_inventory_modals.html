@@ -43,7 +43,8 @@
     </div>
     <div style="display:grid;gap:10px;">
       <p style="font-size:.78rem;color:var(--muted);margin:0;">
-        Se insertan solo productos nuevos. Los códigos existentes y las filas duplicadas se reportarán como error.
+        Acepta dos formatos: <strong>Formato estándar del sistema</strong> (CSV/XLSX con columnas: codigo_barras, nombre, etc.) o <strong>Formato de tienda</strong> (XLSX con columnas: TIPO, REFERENCIA, PRECIO FINAL, DETAL, PRECIO FABRICA, CANTIDAD). El sistema detecta el formato automáticamente.<br>
+        En el formato de tienda, los productos existentes se <strong>actualizan</strong> (precios, costo y stock); los nuevos se insertan.
       </p>
       <label class="form-group">
         <span class="form-label">Archivo CSV o XLSX</span>
