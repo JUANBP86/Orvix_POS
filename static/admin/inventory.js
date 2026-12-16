@@ -13,12 +13,19 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
         if (q)        url += `&q=${encodeURIComponent(q)}`;
         if (catFiltro) url += `&categoria=${encodeURIComponent(catFiltro)}`;
 
-        const [productosData, bodegasData] = await Promise.all([
+        const [productosResult, bodegasResult] = await Promise.allSettled([
             api("GET", url),
             api("GET", "/bodegas-inventario"),
         ]);
-        _productos = productosData;
-        _bodegas   = bodegasData.bodegas || [];
+
+        if (productosResult.status === "rejected") {
+            throw productosResult.reason;
+        }
+        _productos = productosResult.value;
+        _invSoloActivosCargado = soloActivos;
+        _bodegas   = bodegasResult.status === "fulfilled"
+            ? (bodegasResult.value.bodegas || [])
+            : [];
 
         const cats = [...new Set(_productos.map(p => p.categoria).filter(Boolean))].sort();
         _actualizarDatalistCategorias(cats);
@@ -138,15 +145,23 @@ function _renderFilasProductos(lista) {
     }).join("");
 }
 
+// Tracks the value of "Solo activos" that was used when _productos was last loaded.
+let _invSoloActivosCargado = true;
+
 function aplicarFiltros() {
     const q        = document.getElementById("invBusqueda")?.value || "";
     const cat      = document.getElementById("invCatFiltro")?.value || "";
     const activos  = document.getElementById("invSoloActivos")?.checked ?? true;
     const bodegaId = document.getElementById("invBodegaFiltro")?.value || "";
 
+    // If the activos toggle changed since the last load, re-fetch with the new flag.
+    if (activos !== _invSoloActivosCargado) {
+        _invSoloActivosCargado = activos;
+        renderInventario(q, cat, activos);
+        return;
+    }
+
     let lista = _productos;
-    if (activos)  lista = lista.filter(p => p.activo);
-    if (!activos) lista = lista.filter(p => !p.activo);
     if (q) {
         const qLow = q.toLowerCase();
         lista = lista.filter(p =>
