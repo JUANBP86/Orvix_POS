@@ -439,10 +439,19 @@ def _parse_num(val, campo: str, numero_fila: int) -> float:
 
 
 def _es_formato_cliente(filas: list) -> bool:
-    """Returns True if the rows look like the client Excel format."""
+    """Returns True if the rows look like the client Excel format.
+
+    Uses a positive check (required client columns present) combined with a
+    negative guard: standard-format files always have a 'codigo_barras' column,
+    so if that column is present we treat it as the standard format regardless
+    of any overlapping column names.
+    """
     if not filas:
         return False
     claves = {str(k).strip().lower() for k in filas[0].keys() if k is not None}
+    # Standard-format guard: if the file has 'codigo_barras' it is NOT client format
+    if "codigo_barras" in claves:
+        return False
     return {"referencia", "precio final", "detal", "precio fabrica"}.issubset(claves)
 
 
@@ -579,7 +588,6 @@ def importar_productos():
                                  SET precio_detal    = EXCLUDED.precio_detal,
                                      precio_mayoreo  = EXCLUDED.precio_mayoreo,
                                      costo           = EXCLUDED.costo,
-                                     stock_actual    = EXCLUDED.stock_actual,
                                      actualizado_en  = NOW()
                                RETURNING id, (xmax = 0) AS inserted""",
                             (
