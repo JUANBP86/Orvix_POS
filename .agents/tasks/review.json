@@ -1,0 +1,26 @@
+{
+  "verdict": "APPROVED",
+  "findings": [
+    {
+      "severity": "MENOR",
+      "label": "Segunda query sin límite en listar_productos",
+      "detail": "GET /api/pos/productos ejecuta un segundo query ANY(%s) con todos los IDs del resultado. Sin paginación, en catálogos grandes esto envía un array masivo a PostgreSQL. Considerar paginación o consolidar en un solo JOIN."
+    },
+    {
+      "severity": "MENOR",
+      "label": "Comparación de tipo en filtro bodega",
+      "detail": "b.bodega_id === bid en aplicarFiltros es correcto hoy con psycopg2, pero falla silenciosamente si el campo llega como string. Cambiar a Number(b.bodega_id) === bid."
+    },
+    {
+      "severity": "MENOR",
+      "label": "valor_inventario excluye productos inactivos",
+      "detail": "total_unidades incluye stock de productos inactivos pero valor_inventario los excluye. Las dos métricas en las tarjetas de bodega quedan inconsistentes. Aplicar el mismo filtro a ambas columnas."
+    },
+    {
+      "severity": "MENOR",
+      "label": "Modal de nuevo producto sin bodega disponible",
+      "detail": "Si /bodegas-inventario falló y _bodegas está vacío, el select queda vacío y la creación termina en error 400 sin mensaje contextual. Agregar un aviso en el modal cuando no hay bodegas cargadas."
+    }
+  ],
+  "reviewDoc": "d:\\juan\\juan perso\\Pos_Macromed\\.agents\\tasks\\review.md"
+}
