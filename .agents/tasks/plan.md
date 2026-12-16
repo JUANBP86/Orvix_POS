@@ -1,433 +1,368 @@
-# Implementation Plan — Multi-Bodega Inventory Module
+# Implementation Plan — Client-format Excel import
 
-## Context discovered during exploration
+## Background (read before coding)
 
-**Stack:** Flask + psycopg3 (psycopg pool, `dict_row` factory). Blueprint `pos_bp` registered at `/api/pos`.  
-**Frontend:** Bootstrap 5 + JS vanilla split into module files loaded in `templates/admin.html`.  
-**Key files touched:**
-- `app/routes/pos.py` — all API endpoints
-- `static/admin/inventory.js` — inventory page render + modal logic
-- `templates/admin/_inventory_modals.html` — HTML for all inventory modals
-- `templates/admin.html` — script tag version strings (bump when JS changes)
+The existing import pipeline has three layers:
 
-**What already exists and must not change:**
-- `inventario_bodegas(id, producto_id, bodega_id, stock, actualizado_en)` — UNIQUE(producto_id, bodega_id)
-- `bodegas(id, codigo, nombre, principal, activa, creado_en)` — seeds PRINCIPAL + BODEGA-1…4
-- `GET /api/pos/bodegas` — returns bodegas with `unidades` sum (no per-bodega metrics)
-- `POST /api/pos/inventario/movimientos` — entrada/salida/traslado/ajuste; already syncs stock correctly
-- `POST /api/pos/productos` — creates product; already inserts into `inventario_bodegas` with principal bodega
-- Bulk import (`/productos/importar`) — already inserts into `inventario_bodegas` with principal bodega
-- `editar_producto` (PUT) — already rejects `stock_actual` changes
+1. **`_leer_archivo_productos(file)`** — reads CSV or XLSX, returns a list of plain dicts with lowercased header keys.
+2. **`_normalizar_fila_producto(fila, numero_fila)`** — maps known aliases to canonical field names, validates types, and returns a clean product dict.
+3. **`importar_productos` / `previsualizar_importacion_productos`** — orchestrate reading, normalising, DB upsert/check, and returning the response.
 
-**Pattern for psycopg3 queries:** `get_db()` returns connection; use `with db.cursor() as cur:` then `cur.execute(sql, params)`. Parameterised with `%s`. Commit via `db.commit()`. Dict rows returned directly.
-
-**Pattern for JS fetch:** `api("GET/POST/PUT", "/path", body)` from `shared.js`. Renders into `#mainContent` via innerHTML template literals. `esc()` for HTML-escaping. `fmt()` for number formatting.
-
-**Version bump:** `admin.html` loads scripts with `?v=modules-1`; bump to `?v=modules-2` for the JS files changed here (inventory.js).
+The plan adds a parallel normaliser for the client format, auto-detects which path to take inside each endpoint, and updates the JS/HTML to handle the new response shape.
 
 ---
 
-## Ordered implementation steps
+## Plan
 
----
+- [ ] 1. Add `_es_formato_cliente(filas)` and `_normalizar_fila_cliente(fila, numero_fila)` to `pos.py`.
 
-- [ ] 1. **Backend — enrich `GET /api/pos/productos` with bodega data**
+  **What to do:**
 
-  Modify `listar_productos()` in `app/routes/pos.py`. After fetching the product rows, run a second query to retrieve all `inventario_bodegas` rows joined with `bodegas` for all matching product IDs, then attach a `bodegas` list and a `stock_total` integer to each product dict before returning.
+  Add two new module-level helper functions immediately below `_normalizar_fila_producto` (around line 395 in pos.py).
 
-  **Why a second query instead of a subquery per row:** The current query already builds a flat list; a single bulk JOIN is simpler and avoids N+1. It does not break the existing shape because we are adding fields, not removing them.
+  **`_es_formato_cliente(filas: list[dict]) -> bool`**
+  - If `filas` is empty, return `False`.
+  - Take the keys of the first dict, strip whitespace, lowercase each one.
+  - Return `True` only when all four strings `"referencia"`, `"precio final"`, `"detal"`, `"precio fabrica"` are present in that set.
 
-  Specific SQL to add (run after the existing SELECT, using the returned product IDs):
-  ```sql
-  SELECT ib.producto_id,
-         ib.bodega_id,
-         b.nombre AS bodega_nombre,
-         ib.stock
-  FROM   inventario_bodegas ib
-  JOIN   bodegas b ON b.id = ib.bodega_id
-  WHERE  ib.producto_id = ANY(%s)
-  ORDER  BY b.principal DESC, b.nombre
-  ```
-  Build a dict keyed by `producto_id`, then for each product row:
-  - `p["bodegas"] = bodegas_map.get(p["id"], [])`
-  - `p["stock_total"] = sum(x["stock"] for x in p["bodegas"])`
+  **`_normalizar_fila_cliente(fila: dict, numero_fila: int) -> dict`**
 
-  The existing `stock_actual` field is kept unchanged (it is the value stored in `productos` table and used by the POS scanner endpoint — do not replace it).
+  Input: one raw dict from `_leer_archivo_productos` (keys already lowercased and stripped by the caller).
 
-  **Files:** `app/routes/pos.py` — only `listar_productos()` function.
+  Steps:
+  1. Extract column values using these keys (all already lowercase at this point):
+     - `tipo` → raw string, strip, title-case for the nombre field; strip+upper for the mapping table
+     - `referencia` → strip spaces and strip trailing `*` characters with `.rstrip("* ")` → `codigo_barras` and `referencia`
+     - `precio final` → `precio_mayoreo`
+     - `detal` → `precio_detal`
+     - `precio fabrica` → `costo`
+     - `cantidad` → `stock_actual` (default 0 if absent/None/empty)
 
-  **Verify:** Start the Flask dev server (`flask run` or via `main.py`) and call:
-  ```
-  curl -H "Authorization: Bearer <token>" http://localhost:5000/api/pos/productos
-  ```
-  Each product object must have `"bodegas": [...]` and `"stock_total": <int>`. Existing fields (`codigo_barras`, `precio_detal`, etc.) must still be present.
-
----
-
-- [ ] 2. **Backend — new `GET /api/pos/bodegas-inventario` endpoint**
-
-  Add a new route function `listar_bodegas_inventario()` in `app/routes/pos.py`, decorated `@pos_bp.route("/bodegas-inventario", methods=["GET"])` and `@login_required`.
-
-  Returns all **active** bodegas with per-bodega metrics computed in a single SQL query:
-  ```sql
-  SELECT b.id, b.codigo, b.nombre, b.principal, b.activa,
-         COUNT(DISTINCT ib.producto_id)
-             FILTER (WHERE ib.stock > 0)      AS total_referencias,
-         COALESCE(SUM(ib.stock), 0)            AS total_unidades,
-         COALESCE(SUM(ib.stock * p.costo), 0)  AS valor_inventario
-  FROM   bodegas b
-  LEFT JOIN inventario_bodegas ib ON ib.bodega_id = b.id
-  LEFT JOIN productos p            ON p.id = ib.producto_id AND p.activo = TRUE
-  WHERE  b.activa = TRUE
-  GROUP  BY b.id
-  ORDER  BY b.principal DESC, b.nombre
-  ```
-
-  Response shape: `{"bodegas": [{"id":…, "codigo":…, "nombre":…, "principal":…, "activa":…, "total_referencias":…, "total_unidades":…, "valor_inventario":…}, …]}`
-
-  **Why a separate endpoint instead of modifying `/bodegas`:** The existing `/bodegas` endpoint is used by `cargarBodegasAdmin()` to populate movement selects. Adding metrics there would be a silent breaking change for callers expecting the current shape. A new endpoint preserves backward compatibility.
-
-  **Files:** `app/routes/pos.py` — add function after `listar_bodegas()`.
-
-  **Verify:** Call `GET /api/pos/bodegas-inventario` with a valid admin token. Response must include `total_referencias`, `total_unidades`, and `valor_inventario` for each active bodega. The existing `/api/pos/bodegas` endpoint must still return its original shape unchanged.
-
----
-
-- [ ] 3. **Backend — new `PUT /api/pos/inventario/<id>/bodega` endpoint (UPSERT stock in bodega)**
-
-  Add `actualizar_stock_bodega(prod_id)` in `app/routes/pos.py`, decorated `@pos_bp.route("/inventario/<int:prod_id>/bodega", methods=["PUT"])`, `@login_required`, `@admin_required`.
-
-  Accepts JSON body `{"bodega_id": <int>, "stock": <int>}`.
-
-  Logic:
-  1. Validate `bodega_id` and `stock` (stock must be >= 0).
-  2. Verify the product exists (`SELECT id FROM productos WHERE id = %s`).
-  3. Verify the bodega exists and is active (`SELECT id FROM bodegas WHERE id = %s AND activa = TRUE`).
-  4. UPSERT into `inventario_bodegas`:
-     ```sql
-     INSERT INTO inventario_bodegas (producto_id, bodega_id, stock)
-     VALUES (%s, %s, %s)
-     ON CONFLICT (producto_id, bodega_id)
-     DO UPDATE SET stock = EXCLUDED.stock, actualizado_en = NOW()
+  2. Build `codigo_barras`:
+     ```python
+     raw_ref = str(fila.get("referencia") or "").strip()
+     codigo_barras = raw_ref.rstrip("* ").strip()
      ```
-  5. After the UPSERT, recalculate and update `productos.stock_actual`:
-     ```sql
-     UPDATE productos
-     SET stock_actual = (
-         SELECT COALESCE(SUM(stock), 0)
-         FROM inventario_bodegas
-         WHERE producto_id = %s
-     ), actualizado_en = NOW()
-     WHERE id = %s
+     Raise `ValueError(f"Fila {numero_fila}: REFERENCIA es obligatoria")` if `codigo_barras` is empty after cleaning.
+
+  3. Build `nombre`:
+     ```python
+     tipo_raw = str(fila.get("tipo") or "").strip()
+     nombre = f"{tipo_raw.title()} {codigo_barras}".strip()
      ```
-  6. Commit and return `{"message": "Stock actualizado"}`.
+     If `nombre` is empty (both TIPO and REFERENCIA missing), raise `ValueError(f"Fila {numero_fila}: TIPO y REFERENCIA son obligatorios")`.
 
-  This endpoint is intentionally scoped to a single bodega UPSERT (not a full multi-bodega batch) to keep it simple and consistent with how the movement system already works. The quick-row dropdown (Parte 2d) uses it; it can also be used in future improvements.
+  4. Parse numeric fields with `_parse_num(val, campo, numero_fila)` (see edge cases below):
+     ```python
+     precio_mayoreo = _parse_num(fila.get("precio final"), "PRECIO FINAL", numero_fila)
+     precio_detal   = _parse_num(fila.get("detal"),        "DETAL",         numero_fila)
+     costo          = _parse_num(fila.get("precio fabrica"),"PRECIO FABRICA",numero_fila)
+     ```
+     Values must be `>= 0` and finite; raise `ValueError` otherwise.
 
-  **Files:** `app/routes/pos.py` — add after `registrar_movimiento_inventario()`.
+  5. Parse `cantidad`:
+     ```python
+     raw_cant = fila.get("cantidad")
+     stock_actual = int(float(raw_cant)) if raw_cant not in (None, "", "N/A") else 0
+     ```
+     Raise `ValueError` if the conversion fails or the result is negative.
 
-  **Verify:** POST a movement first to put stock in a bodega, then call:
+  6. Resolve `categoria_id` using the mapping table (see below). Do **not** call `_resolver_categoria` yet — the caller will do so because it already has an open cursor.
+
+  7. Return:
+     ```python
+     {
+         "codigo_barras":           codigo_barras,
+         "referencia":              codigo_barras,  # same cleaned value
+         "nombre":                  nombre,
+         "categoria_nombre":        _TIPO_CATEGORIA_MAP.get(tipo_raw.strip().upper(), "Otros"),
+         "precio_mayoreo":          precio_mayoreo,
+         "precio_detal":            precio_detal,
+         "costo":                   costo,
+         "stock_actual":            stock_actual,
+     }
+     ```
+     Note the key `"categoria_nombre"` (string) instead of `"categoria_id"` (int) — the endpoint resolves it via `_resolver_categoria`.
+
+  **Category mapping constant** — add above both new functions:
+  ```python
+  _TIPO_CATEGORIA_MAP: dict[str, str] = {
+      "SHORT":        "Shorts",
+      "PANTALON":     "Pantalones",
+      "BLUSA":        "Blusas",
+      "CONJUNTO":     "Conjuntos",
+      "VESTIDO":      "Vestidos",
+      "ENTERIZO":     "Enterizos",
+      "ENTRIZO":      "Enterizos",
+      "JEAN":         "Jeans",
+      "JEANS":        "Jeans",
+      "JENAS":        "Jeans",
+      "BERMUDA":      "Bermudas",
+      "BERUDA LARGA": "Bermudas",
+      "BURMUDA":      "Bermudas",
+      "CAPRI":        "Capris",
+      "LEGGIN":       "Leggings",
+      "FALDA":        "Faldas",
+      "CHAQUETA":     "Chaquetas",
+      "CHALECO":      "Chalecos",
+      "BUZO":         "Buzos",
+      "CAMISETA":     "Camisetas",
+  }
   ```
-  curl -X PUT .../api/pos/inventario/1/bodega \
-       -H "Authorization: Bearer <token>" \
-       -H "Content-Type: application/json" \
-       -d '{"bodega_id": 1, "stock": 10}'
+  Anything not in this map → `"Otros"`.
+
+  **`_parse_num` helper** (also add as a module-level function near the other helpers):
+  ```python
+  def _parse_num(val, campo: str, numero_fila: int) -> float:
+      if val is None or str(val).strip() == "":
+          return 0.0
+      try:
+          result = float(str(val).replace(",", "."))
+      except (TypeError, ValueError):
+          raise ValueError(f"Fila {numero_fila}: {campo} debe ser numérico")
+      if not math.isfinite(result):
+          raise ValueError(f"Fila {numero_fila}: {campo} debe ser finito")
+      if result < 0:
+          raise ValueError(f"Fila {numero_fila}: {campo} no puede ser negativo")
+      return round(result, 2)
   ```
-  Response is 200 with `{"message": "Stock actualizado"}`. Confirm `inventario_bodegas` and `productos.stock_actual` updated correctly in DB.
+
+  **Files:** `d:\juan\juan perso\Pos_Macromed\app\routes\pos.py`
+
+  **Verify:** The file must be syntactically valid Python. Run:
+  ```
+  python -c "import py_compile; py_compile.compile(r'd:\\juan\\juan perso\\Pos_Macromed\\app\\routes\\pos.py', doraise=True)"
+  ```
+  Expected: no output / exit code 0.
 
 ---
 
-- [ ] 4. **Backend — verify/fix `POST /api/pos/productos` bodega_id support**
+- [ ] 2. Update `previsualizar_importacion_productos` to handle both formats.
 
-  Inspect `crear_producto()`. It already queries `SELECT id FROM bodegas WHERE principal=TRUE` and inserts into `inventario_bodegas`. We need it to accept an optional `bodega_id` parameter: if the caller sends `bodega_id`, use that bodega instead of the principal.
+  **What to do:**
 
-  Change:
-  - Read `bodega_id_param = int(d["bodega_id"])` if `d.get("bodega_id")` is not None.
-  - If provided, verify the bodega exists: `SELECT id FROM bodegas WHERE id = %s AND activa = TRUE`.
-  - Use that bodega's id for the `inventario_bodegas` insert; fall through to principal if not provided (keep existing default).
+  After `filas = _leer_archivo_productos(archivo)` and the empty check, detect the format:
 
-  This is strictly additive — the existing path (no `bodega_id` → principal) is unchanged. The bulk import path is unaffected because it uses `_normalizar_fila_producto` which does not expose `bodega_id`.
+  ```python
+  cliente_fmt = _es_formato_cliente(filas)
+  ```
 
-  **Files:** `app/routes/pos.py` — only `crear_producto()`.
+  Replace the existing `for indice, fila in enumerate(filas, start=2):` loop body with a branch:
 
-  **Verify:** POST to `/api/pos/productos` without `bodega_id` → product created with principal bodega (existing behavior). POST with `"bodega_id": 2` → `inventario_bodegas` row created for bodega 2 instead of principal.
+  ```python
+  for indice, fila in enumerate(filas, start=2):
+      try:
+          fila_norm = {str(k).strip().lower(): v for k, v in fila.items() if k is not None}
+          if cliente_fmt:
+              producto = _normalizar_fila_cliente(fila_norm, indice)
+              # For preview only: check for duplicate codigo_barras in-file
+              if producto["codigo_barras"] in codigos_vistos:
+                  raise ValueError(f"Fila {indice}: código duplicado en el archivo")
+              codigos_vistos.add(producto["codigo_barras"])
+              # Look up whether the product exists (update vs insert preview)
+              cur.execute("SELECT id FROM productos WHERE codigo_barras = %s",
+                          (producto["codigo_barras"],))
+              existe = cur.fetchone() is not None
+              producto["_accion"] = "actualizar" if existe else "insertar"
+          else:
+              producto = _normalizar_fila_producto(fila_norm, indice)
+              if producto["codigo_barras"] in codigos_vistos:
+                  raise ValueError(f"Fila {indice}: código_barras duplicado dentro del archivo")
+              codigos_vistos.add(producto["codigo_barras"])
+              cur.execute("SELECT id FROM productos WHERE codigo_barras = %s",
+                          (producto["codigo_barras"],))
+              if cur.fetchone():
+                  raise ValueError(f"Fila {indice}: el código {producto['codigo_barras']} ya existe")
+          validas.append(producto)
+      except ValueError as error:
+          errores.append({"fila": indice, "error": str(error)})
+  ```
+
+  The response already returns `total_validas`, `total_errores`, `validas`, `errores` — keep those keys intact. Add `"formato": "cliente"` or `"formato": "estandar"` to the response for debugging, but do not change the fields the frontend depends on.
+
+  **Files:** `d:\juan\juan perso\Pos_Macromed\app\routes\pos.py`
+
+  **Verify:** Same syntax check as item 1. No server restart needed yet.
 
 ---
 
-- [ ] 5. **Frontend — bodega filter + view-toggle toolbar in `renderInventario`**
+- [ ] 3. Update `importar_productos` to handle both formats.
 
-  Modify `renderInventario()` in `static/admin/inventory.js`.
+  **What to do:**
 
-  **5a. Load bodegas-inventario data at render time**
+  After reading and validating the file, detect format:
 
-  At the top of `renderInventario`, add a parallel fetch call:
-  ```js
-  const [_productos, bodegasData] = await Promise.all([
-      api("GET", url),
-      api("GET", "/bodegas-inventario"),
-  ]);
-  _bodegas = bodegasData.bodegas;  // store in module-level var (declare at top of file)
+  ```python
+  cliente_fmt = _es_formato_cliente(filas)
   ```
-  Declare `let _bodegas = [];` at the top of `inventory.js` alongside `_productos`.
 
-  **5b. Add view-toggle buttons and bodega filter to the toolbar HTML**
+  Rename the existing counters:
+  ```python
+  insertados = 0
+  actualizados = 0
+  ```
 
-  In the toolbar `<div class="table-toolbar">`, after the existing buttons and before `+ Nuevo producto`, add:
+  Replace the existing per-row processing block with:
+
+  ```python
+  for indice, fila in enumerate(filas, start=2):
+      try:
+          fila_norm = {str(k).strip().lower(): v for k, v in fila.items() if k is not None}
+          if cliente_fmt:
+              producto = _normalizar_fila_cliente(fila_norm, indice)
+              if producto["codigo_barras"] in codigos_vistos:
+                  raise ValueError(f"Fila {indice}: código duplicado en el archivo")
+              codigos_vistos.add(producto["codigo_barras"])
+              categoria_id = _resolver_categoria(cur, producto["categoria_nombre"])
+              cur.execute(
+                  """INSERT INTO productos
+                       (codigo_barras, referencia, nombre, categoria_id,
+                        precio_detal, precio_mayoreo,
+                        cantidad_minima_mayoreo, costo,
+                        stock_actual, stock_minimo, unidad)
+                     VALUES (%s, %s, %s, %s, %s, %s, 6, %s, %s, 2, 'und')
+                     ON CONFLICT (codigo_barras) DO UPDATE
+                       SET precio_detal    = EXCLUDED.precio_detal,
+                           precio_mayoreo  = EXCLUDED.precio_mayoreo,
+                           costo           = EXCLUDED.costo,
+                           stock_actual    = EXCLUDED.stock_actual,
+                           actualizado_en  = NOW()
+                     RETURNING id, (xmax = 0) AS inserted""",
+                  (
+                      producto["codigo_barras"],
+                      producto["referencia"],
+                      producto["nombre"],
+                      categoria_id,
+                      producto["precio_detal"],
+                      producto["precio_mayoreo"],
+                      producto["costo"],
+                      producto["stock_actual"],
+                  ),
+              )
+              row = cur.fetchone()
+              if row["inserted"]:
+                  insertados += 1
+              else:
+                  actualizados += 1
+              # Do NOT insert into inventario_bodegas (spec requirement)
+          else:
+              # ── existing standard-format path ──────────────────
+              producto = _normalizar_fila_producto(fila_norm, indice)
+              if producto["codigo_barras"] in codigos_vistos:
+                  raise ValueError(f"Fila {indice}: código_barras duplicado dentro del archivo")
+              codigos_vistos.add(producto["codigo_barras"])
+              cur.execute("SELECT id FROM productos WHERE codigo_barras = %s",
+                          (producto["codigo_barras"],))
+              if cur.fetchone():
+                  raise ValueError(f"Fila {indice}: el código {producto['codigo_barras']} ya existe")
+              categoria_id = _resolver_categoria(cur, producto["categoria"])
+              cur.execute(
+                  """INSERT INTO productos
+                       (codigo_barras, referencia, nombre, descripcion, categoria_id,
+                        precio_detal, precio_mayoreo, cantidad_minima_mayoreo, costo,
+                        stock_actual, stock_minimo, unidad)
+                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                     RETURNING id""",
+                  (
+                      producto["codigo_barras"], producto["referencia"], producto["nombre"],
+                      producto["descripcion"], categoria_id, producto["precio_detal"],
+                      producto["precio_mayoreo"], producto["cantidad_minima_mayoreo"],
+                      producto["costo"], producto["stock_inicial"],
+                      producto["stock_minimo"], producto["unidad"],
+                  ),
+              )
+              producto_id = cur.fetchone()["id"]
+              cur.execute(
+                  """INSERT INTO inventario_bodegas(producto_id, bodega_id, stock)
+                     VALUES (%s, %s, %s)
+                     ON CONFLICT (producto_id, bodega_id)
+                     DO UPDATE SET stock = EXCLUDED.stock, actualizado_en = NOW()""",
+                  (producto_id, bodega["id"], producto["stock_inicial"]),
+              )
+              insertados += 1
+      except ValueError as error:
+          errores.append({"fila": indice, "error": str(error)})
+  ```
+
+  **Note on `(xmax = 0) AS inserted`:** In PostgreSQL, `xmax = 0` is `TRUE` for a freshly inserted row and `FALSE` for an updated row in an `ON CONFLICT DO UPDATE`. This is a standard idiom for distinguishing inserts from updates in a single upsert statement.
+
+  **Response** — replace the existing `return jsonify(...)` with:
+  ```python
+  return jsonify({
+      "message": f"{insertados} producto(s) importado(s), {actualizados} actualizado(s)",
+      "insertados": insertados,       # backward-compat alias
+      "importados": insertados,       # new canonical name
+      "actualizados": actualizados,
+      "errores": errores,
+  })
+  ```
+
+  **Standard-format bodega guard** — the existing code fetches the principal bodega before the loop. Keep that fetch in place; in the new code it is only used by the standard-format branch, so if `cliente_fmt` is `True` and there is no principal bodega, it still raises early. That is acceptable — if for some reason the principal bodega disappears, we still want to guard. No change needed here.
+
+  **Files:** `d:\juan\juan perso\Pos_Macromed\app\routes\pos.py`
+
+  **Verify:** Syntax check:
+  ```
+  python -c "import py_compile; py_compile.compile(r'd:\\juan\\juan perso\\Pos_Macromed\\app\\routes\\pos.py', doraise=True)"
+  ```
+  Then start the Flask development server and POST a minimal client-format XLSX (one row: `TIPO=CAMISETA, REFERENCIA=H998*, PRECIO FINAL=50000, DETAL=60000, PRECIO FABRICA=12000, CANTIDAD=5`) to `/api/pos/productos/importar`. Expect `{"importados":1,"actualizados":0,"insertados":1,"errores":[]}`. POST the same file a second time and expect `{"importados":0,"actualizados":1,"insertados":0,"errores":[]}`.
+
+---
+
+- [ ] 4. Update `confirmarImportacionProductos` in `inventory.js`.
+
+  **What to do:**
+
+  Locate the line:
+  ```javascript
+  resumen.textContent = `${data.insertados} producto(s) importado(s) · ${data.errores.length} omitido(s)`;
+  ```
+  Replace it with:
+  ```javascript
+  const importados  = data.importados  ?? data.insertados ?? 0;
+  const actualizados = data.actualizados ?? 0;
+  resumen.textContent = `${importados} producto(s) nuevos · ${actualizados} actualizado(s) · ${data.errores.length} omitido(s)`;
+  ```
+
+  **Files:** `d:\juan\juan perso\Pos_Macromed\static\admin\inventory.js`
+
+  **Verify:** Open the browser, trigger a client-format import, and confirm the resumen line reads e.g. `"3 producto(s) nuevos · 0 actualizado(s) · 0 omitido(s)"`. Trigger the same file again and confirm it reads `"0 producto(s) nuevos · 3 actualizado(s) · 0 omitido(s)"`.
+
+---
+
+- [ ] 5. Update the help text in the import modal in `_inventory_modals.html`.
+
+  **What to do:**
+
+  Locate the existing `<p>` tag inside `#modalImportarProductosOverlay`:
   ```html
-  <!-- Vista toggle -->
-  <div class="btn-group" role="group" aria-label="Vista">
-    <button id="btnVistaTabla" class="btn btn-sm btn-primary" onclick="cambiarVista('tabla')"
-            title="Vista tabla">☰ Tabla</button>
-    <button id="btnVistaBodegas" class="btn btn-sm btn-ghost" onclick="cambiarVista('bodegas')"
-            title="Vista por bodegas">🏬 Bodegas</button>
-  </div>
-  <!-- Filtro bodega -->
-  <select class="inp" style="width:160px;" id="invBodegaFiltro"
-          onchange="aplicarFiltros()">
-    <option value="">Todas las bodegas</option>
-    ${_bodegas.map(b => `<option value="${b.id}">${esc(b.nombre)}</option>`).join("")}
-  </select>
+  <p style="font-size:.78rem;color:var(--muted);margin:0;">
+    Se insertan solo productos nuevos. Los códigos existentes y las filas duplicadas se reportarán como error.
+  </p>
   ```
-
-  **5c. Split the content area into two sibling containers**
-
-  Replace the single `<div style="overflow-x:auto;"><table>…</table></div>` with:
+  Replace it with:
   ```html
-  <div id="inventario-tabla-view">
-    <div style="overflow-x:auto;"><table>…</table></div>
-  </div>
-  <div id="inventario-bodegas-view" class="hidden">
-    <!-- rendered by renderVistaBoedgas() -->
-  </div>
+  <p style="font-size:.78rem;color:var(--muted);margin:0;">
+    Acepta dos formatos: <strong>Formato estándar del sistema</strong> (CSV/XLSX con columnas: codigo_barras, nombre, etc.) o <strong>Formato de tienda</strong> (XLSX con columnas: TIPO, REFERENCIA, PRECIO FINAL, DETAL, PRECIO FABRICA, CANTIDAD). El sistema detecta el formato automáticamente.
+  </p>
   ```
 
-  **5d. Add `cambiarVista(vista)` function**
+  **Files:** `d:\juan\juan perso\Pos_Macromed\templates\admin\_inventory_modals.html`
 
-  ```js
-  function cambiarVista(vista) {
-      const tablaBtn   = document.getElementById("btnVistaTabla");
-      const bodegasBtn = document.getElementById("btnVistaBodegas");
-      const tablaView  = document.getElementById("inventario-tabla-view");
-      const bodegasView = document.getElementById("inventario-bodegas-view");
-      if (vista === "bodegas") {
-          tablaView.classList.add("hidden");
-          bodegasView.classList.remove("hidden");
-          tablaBtn.classList.replace("btn-primary", "btn-ghost");
-          bodegasBtn.classList.replace("btn-ghost", "btn-primary");
-          renderVistaBodegas();
-      } else {
-          bodegasView.classList.add("hidden");
-          tablaView.classList.remove("hidden");
-          bodegasBtn.classList.replace("btn-primary", "btn-ghost");
-          tablaBtn.classList.replace("btn-ghost", "btn-primary");
-      }
-  }
-  ```
-
-  **5e. Extract `aplicarFiltros()` helper** (replaces the inline `onchange` on `invCatFiltro` and the debounce calls)
-
-  ```js
-  function aplicarFiltros() {
-      const q         = document.getElementById("invBusqueda")?.value || "";
-      const cat       = document.getElementById("invCatFiltro")?.value || "";
-      const activos   = document.getElementById("invSoloActivos")?.checked ?? true;
-      const bodegaId  = document.getElementById("invBodegaFiltro")?.value || "";
-      _filtrarTablaInventario(q, cat, activos, bodegaId ? Number(bodegaId) : null);
-  }
-  ```
-
-  `_filtrarTablaInventario` filters the already-loaded `_productos` array in memory (no new network call):
-  ```js
-  function _filtrarTablaInventario(q, cat, activos, bodegaId) {
-      let lista = _productos;
-      if (activos)   lista = lista.filter(p => p.activo);
-      if (!activos)  lista = lista.filter(p => !p.activo);  // "solo inactivos" if unchecked
-      if (q)         lista = lista.filter(p =>
-                                 p.nombre.toLowerCase().includes(q.toLowerCase()) ||
-                                 (p.referencia||"").toLowerCase().includes(q.toLowerCase()) ||
-                                 p.codigo_barras.includes(q));
-      if (cat)       lista = lista.filter(p => p.categoria === cat);
-      if (bodegaId)  lista = lista.filter(p =>
-                                 (p.bodegas || []).some(b => b.bodega_id === bodegaId && b.stock > 0));
-      _renderTablaProductos(lista);
-  }
-  ```
-
-  `_renderTablaProductos(lista)` replaces the `<tbody>` innerHTML with the row template (extract the existing row-rendering template literal into this function).
-
-  **Important:** The `debounceBusqInv` function and the `onchange` handlers on `invCatFiltro` and `invSoloActivos` should all call `aplicarFiltros()` instead of `renderInventario()` so that filtering works in-memory without re-fetching. The full `renderInventario()` is only called on initial page load, after save, or after a movement.
-
-  **Files:** `static/admin/inventory.js`
-
-  **Verify:** Open the admin panel → Inventario. The toolbar shows two view-toggle buttons and a bodega select. Selecting a bodega from the dropdown filters the table rows to only those with stock in that bodega. Switching back to "Todas las bodegas" shows all products. The search and category filters still work.
+  **Verify:** Open the browser, click "↑ Importar CSV/XLSX", and confirm the new help text is visible in the modal. No JS errors in the console.
 
 ---
 
-- [ ] 6. **Frontend — Bodega column in the inventory table**
+## Edge cases and decisions
 
-  In `_renderTablaProductos(lista)` (created in step 5), add a `<th>Bodega</th>` header after the `<th>Stock</th>` column, and in each row add:
-  ```js
-  // determine display label for the bodega column
-  const bodegas = p.bodegas || [];
-  const conStock = bodegas.filter(b => b.stock > 0);
-  const bodegaLabel = conStock.length === 0
-      ? '—'
-      : conStock.length === 1
-          ? esc(conStock[0].bodega_nombre)
-          : 'Múltiples';
-  ```
-  Then render the cell:
-  ```html
-  <td><span class="badge badge-gray">${bodegaLabel}</span></td>
-  ```
-  Place it between the Stock and Estado columns. Update `colspan` on the "Sin productos" empty-row `<td>` from `10` to `11`.
-
-  **Files:** `static/admin/inventory.js`
-
-  **Verify:** The table now has 11 columns. Each row shows the bodega name (or "Múltiples") in the new Bodega column. Products with no stock in any bodega show "—".
-
----
-
-- [ ] 7. **Frontend — Bodega selector in the creation modal**
-
-  Modify `abrirModalProducto()` and `guardarProducto()` in `static/admin/inventory.js`, and add the select field to the HTML modal in `templates/admin/_inventory_modals.html`.
-
-  **7a. Add the HTML field in `_inventory_modals.html`**
-
-  Inside `#modalProductoOverlay > .modal > form#formProducto`, after the stock row (the row containing `prodStock` and `prodStockMin`), add:
-  ```html
-  <div class="form-group" id="prodBodegaGrupo">
-    <label class="form-label">Bodega inicial</label>
-    <select class="inp" id="prodBodega"></select>
-  </div>
-  ```
-  This group is hidden when editing (shown only for new products).
-
-  **7b. Populate the select in `abrirModalProducto()`**
-
-  When `id` is null (new product), show `#prodBodegaGrupo` and populate `#prodBodega`:
-  ```js
-  const bodegaGrupo = document.getElementById("prodBodegaGrupo");
-  if (!id) {
-      bodegaGrupo.classList.remove("hidden");
-      document.getElementById("prodBodega").innerHTML =
-          _bodegas.map(b =>
-              `<option value="${b.id}" ${b.principal ? "selected" : ""}>${esc(b.nombre)}</option>`
-          ).join("");
-  } else {
-      bodegaGrupo.classList.add("hidden");
-  }
-  ```
-  `_bodegas` is already loaded in `renderInventario()` (step 5a); no extra fetch needed.
-
-  **7c. Send `bodega_id` in `guardarProducto()`**
-
-  In the `else` branch (new product, `!id`):
-  ```js
-  payload.stock_actual = parseInt(document.getElementById("prodStock").value) || 0;
-  const bodegaVal = document.getElementById("prodBodega")?.value;
-  if (bodegaVal) payload.bodega_id = parseInt(bodegaVal);
-  ```
-
-  **Files:** `static/admin/inventory.js`, `templates/admin/_inventory_modals.html`
-
-  **Verify:** Click "+ Nuevo producto". The form shows a "Bodega inicial" select with all active bodegas; the principal bodega is pre-selected. Submit and confirm the product is inserted with stock in the chosen bodega (check via `/api/pos/productos` → product's `bodegas` field). Open an existing product for editing — the bodega select is not visible.
-
----
-
-- [ ] 8. **Frontend — Vista por bodegas (card grid)**
-
-  Add `renderVistaBodegas()` function in `static/admin/inventory.js`. This function writes into `#inventario-bodegas-view`.
-
-  ```js
-  function renderVistaBodegas() {
-      const contenedor = document.getElementById("inventario-bodegas-view");
-      if (!_bodegas || !_bodegas.length) {
-          contenedor.innerHTML = `<p style="color:var(--muted);padding:20px;">No hay bodegas activas.</p>`;
-          return;
-      }
-      contenedor.innerHTML = `
-        <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-4" style="margin-top:4px;">
-          ${_bodegas.map(b => `
-            <div class="col">
-              <div class="card h-100 shadow-sm">
-                <div class="card-body">
-                  <h5 class="card-title">${esc(b.nombre)}</h5>
-                  <p class="card-text" style="font-size:.78rem;color:var(--muted);">
-                    ${esc(b.codigo)}${b.principal ? " · <span class='badge badge-green'>Principal</span>" : ""}
-                  </p>
-                  <ul class="list-unstyled mb-3" style="font-size:.85rem;">
-                    <li>📦 <strong>${fmt(b.total_referencias)}</strong> referencias (SKUs con stock)</li>
-                    <li>🔢 <strong>${fmt(b.total_unidades)}</strong> unidades totales</li>
-                    <li>💰 <strong>$${fmt(b.valor_inventario)}</strong> valor inventario</li>
-                  </ul>
-                </div>
-                <div class="card-footer bg-transparent border-0">
-                  <button class="btn btn-sm btn-ghost w-100"
-                          onclick="filtrarPorBodega(${b.id})">
-                    Ver detalle →
-                  </button>
-                </div>
-              </div>
-            </div>`).join("")}
-        </div>`;
-  }
-  ```
-
-  Add `filtrarPorBodega(bodegaId)`:
-  ```js
-  function filtrarPorBodega(bodegaId) {
-      cambiarVista("tabla");
-      const sel = document.getElementById("invBodegaFiltro");
-      if (sel) {
-          sel.value = String(bodegaId);
-          aplicarFiltros();
-      }
-  }
-  ```
-
-  **Files:** `static/admin/inventory.js`
-
-  **Verify:** Click "🏬 Bodegas" toggle button. The page shows a Bootstrap card grid — one card per active bodega — with references, units, and valor. Clicking "Ver detalle →" on a card switches back to the table view with that bodega pre-selected in the filter. Clicking "☰ Tabla" returns to the full unfiltered table.
-
----
-
-- [ ] 9. **Bump JS version string in `admin.html`**
-
-  In `templates/admin.html`, change the `?v=` query string on `inventory.js` from `?v=modules-1` to `?v=modules-2` so browsers invalidate their cached copy of the modified JS file.
-
-  ```html
-  <script src="{{ url_for('static', filename='admin/inventory.js') }}?v=modules-2"></script>
-  ```
-
-  **Files:** `templates/admin.html`
-
-  **Verify:** Hard-refresh the admin panel in the browser and confirm the browser loads the new version of `inventory.js` (check Network tab — status 200, not 304 from cache).
-
----
-
-## Constraints honored throughout
-
-- No schema changes: `bodegas` and `inventario_bodegas` DDL is untouched.
-- Bulk import flow (`/productos/importar`, `/productos/importar/previsualizar`) is unchanged — it still defaults to the principal bodega.
-- `/api/pos/bodegas` returns its original shape (backward-compatible).
-- All JS stays vanilla (no npm, no bundler, no new libraries).
-- All HTML uses Bootstrap 5 classes already in use (`row`, `col`, `card`, `card-body`, etc.).
-- All new endpoints follow the existing pattern: `get_db()`, `with db.cursor() as cur:`, parameterised `%s`, `db.commit()`, `jsonify()`.
-- `editar_producto` still rejects `stock_actual` — no change to that guard.
-
-## End-to-end verification sequence
-
-After all steps are implemented:
-
-1. `flask run` (or start via `main.py`) — server starts without errors.
-2. Login as admin. Navigate to Inventario.
-3. Table loads with the new "Bodega" column. Each product shows its primary bodega or "Múltiples".
-4. Click "+ Nuevo producto", fill in details, pick a non-principal bodega in the "Bodega inicial" select, save. Verify the product appears with the correct bodega in the table.
-5. Select a bodega in the "Todas las bodegas" dropdown → table filters to only products with stock there.
-6. Click "🏬 Bodegas" → card grid appears with correct metrics for each bodega.
-7. Click "Ver detalle →" on a card → switches to table view filtered by that bodega.
-8. Click "☰ Tabla" → full table, no filter.
-9. Open an existing product for editing → "Bodega inicial" field not visible.
-10. Use the existing "🏬 Bodegas" modal to register a movement (entrada/salida/traslado/ajuste) → still works as before. After the movement, re-render verifies the bodega column and card metrics update.
-11. Bulk import via CSV → products created, assigned to principal bodega, appear correctly in both views.
+| Case | Decision |
+|------|----------|
+| TIPO key is missing or blank in a client-format row | `tipo_raw` is `""`, `nombre` becomes just the `codigo_barras`, category maps to `"Otros"`. Not an error. |
+| REFERENCIA is `"H998*"` or `"H998 *"` | `.rstrip("* ").strip()` → `"H998"`. |
+| CANTIDAD cell is `None`, `""`, `"N/A"` | `stock_actual = 0`. |
+| PRECIO FABRICA is `""` or missing | `_parse_num` returns `0.0`. |
+| Numbers stored with comma decimals (e.g. `"12,5"`) | `_parse_num` replaces `,` with `.` before converting. |
+| Duplicate REFERENCIA within the same file (client format) | Reported as `ValueError` per row, not a hard stop. The other rows continue. |
+| `_resolver_categoria` with `"Otros"` | The function does `ON CONFLICT (nombre) DO NOTHING` semantically — it first tries `SELECT`, then inserts. The `categorias.nombre` column has a `UNIQUE` constraint, so a concurrent insert of `"Otros"` is safe. |
+| Standard-format rows where `codigo_barras` already exists | Existing behaviour preserved: reported as an error, skipped. |
+| `(xmax = 0)` trick on RDS/Aurora | Standard PostgreSQL behaviour, supported by all PostgreSQL-compatible Aurora versions. |

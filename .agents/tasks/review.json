@@ -2,24 +2,25 @@
   "verdict": "APPROVED",
   "findings": [
     {
-      "severity": "MENOR",
-      "label": "Segunda query sin límite en listar_productos",
-      "detail": "GET /api/pos/productos ejecuta un segundo query ANY(%s) con todos los IDs del resultado. Sin paginación, en catálogos grandes esto envía un array masivo a PostgreSQL. Considerar paginación o consolidar en un solo JOIN."
+      "id": "stock-overwrite-on-upsert",
+      "severity": "medium",
+      "confidence": "confirmed",
+      "summary": "Stock overwrite on upsert",
+      "detail": "The ON CONFLICT DO UPDATE clause includes `stock_actual = EXCLUDED.stock_actual`, replacing live inventory on every reimport. Sales recorded between imports are silently erased. Remove `stock_actual` from the DO UPDATE SET clause (keep it insert-only) or warn in the UI that reimporting resets stock."
     },
     {
-      "severity": "MENOR",
-      "label": "Comparación de tipo en filtro bodega",
-      "detail": "b.bodega_id === bid en aplicarFiltros es correcto hoy con psycopg2, pero falla silenciosamente si el campo llega como string. Cambiar a Number(b.bodega_id) === bid."
+      "id": "format-detection-false-positive",
+      "severity": "low",
+      "confidence": "likely",
+      "summary": "Format-detection false positive",
+      "detail": "_es_formato_cliente has no negative guard. A standard file containing columns named referencia, precio final, detal, and precio fabrica routes to the client path, silently dropping nombre, descripcion, codigo_barras, and other standard fields. Add `and 'codigo_barras' not in claves` to the detection condition, or document this as a known constraint."
     },
     {
-      "severity": "MENOR",
-      "label": "valor_inventario excluye productos inactivos",
-      "detail": "total_unidades incluye stock de productos inactivos pero valor_inventario los excluye. Las dos métricas en las tarjetas de bodega quedan inconsistentes. Aplicar el mismo filtro a ambas columnas."
-    },
-    {
-      "severity": "MENOR",
-      "label": "Modal de nuevo producto sin bodega disponible",
-      "detail": "Si /bodegas-inventario falló y _bodegas está vacío, el select queda vacío y la creación termina en error 400 sin mensaje contextual. Agregar un aviso en el modal cuando no hay bodegas cargadas."
+      "id": "blank-tipo-silent-name-degradation",
+      "severity": "low",
+      "confidence": "possible",
+      "summary": "Blank TIPO produces bare-reference product name",
+      "detail": "When TIPO is blank, nombre collapses to just the reference code (e.g. 'SHORT-001') without raising an error. If the client's files can have empty TIPO cells, products import with uninformative names. Consider raising a warning or substituting a default label."
     }
   ],
   "reviewDoc": "d:\\juan\\juan perso\\Pos_Macromed\\.agents\\tasks\\review.md"

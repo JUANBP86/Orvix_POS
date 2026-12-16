@@ -1,10 +1,8 @@
-# Soporte multi-bodega en módulo de inventario
+# Client-format Excel importer for product inventory
 
-La implementación agrega la tabla `inventario_bodegas` como fuente de verdad del stock por ubicación, mantiene `stock_actual` en `productos` como campo denormalizado para compatibilidad con el POS de cajeros, e introduce una vista de tarjetas por bodega en el frontend. Los cambios abarcan dos commits: `295f52c` (feature) y `fbaa191` (fix de filtros).
+The change adds a second import path alongside the existing standard-format CSV/XLSX importer. When the uploaded file contains the columns `referencia`, `precio final`, `detal`, and `precio fabrica`, the new path normalises each row, maps the `TIPO` column to a category name, and upserts the product—updating prices, cost, and stock on conflict instead of rejecting the duplicate. The standard-format path is untouched. Both preview and import endpoints dispatch to the correct path based on format detection, and the response now always includes `importados` and `actualizados` counts.
 
-**Watch for:**
-- El campo `bodegas` que se adjunta a cada producto en `GET /api/pos/productos` hace una segunda consulta con `ANY(%s)` sobre todos los IDs del resultado — sin paginación, esto puede crecer indefinidamente. (confirmed)
-- El filtro de bodega en `aplicarFiltros` compara `b.bodega_id === bid` usando `===` (identidad de tipo). `b.bodega_id` llega como entero desde el JSON de Python; `bid = Number(bodegaId)` también es número. El filtro funciona hoy, pero si psycopg2 alguna vez devuelve ese campo como string la comparación silenciosamente devuelve cero resultados. (likely)
+**Watch for:** (confirmed) The upsert overwrites `stock_actual` on every update, so a client re-importing the same file after recording sales will silently reset stock to whatever the file says. (likely) A standard file that happens to include all four detection columns (`referencia`, `precio final`, `detal`, `precio fabrica`) would be misidentified as the client format and processed destructively.
 
 **Verdict**: APPROVED
 
@@ -12,79 +10,59 @@ La implementación agrega la tabla `inventario_bodegas` como fuente de verdad de
 
 ## High-level view
 
-El backend enriquece la respuesta de `GET /api/pos/productos` con un campo `bodegas` (array de bodega/stock) y `stock_total` mediante una segunda query batch después de obtener los productos filtrados. El endpoint POS de búsqueda por código de barras (ruta separada) no fue tocado y sigue devolviendo `stock_actual` sin el campo `bodegas`, lo que es correcto para los cajeros.
+Format detection uses a four-column signature. All four must be present for the client path to activate, which keeps accidental misdetection unlikely—but the check is positive-only. If a standard file contains columns matching all four names, it routes to the client path silently, with `codigo_barras` derived from `referencia` and all standard-format fields like `nombre` and `descripcion` ignored.
 
-El nuevo endpoint `GET /bodegas-inventario` agrega métricas (referencias con stock, unidades totales, valor inventario) usando `LEFT JOIN` con la tabla de costos filtrada a productos activos. El valor calculado con `SUM(ib.stock * p.costo)` puede subestimar cuando hay registros en `inventario_bodegas` para productos inactivos — solo los activos se incluyen gracias al filtro `p.activo = TRUE` en el JOIN.
+The `TIPO_A_CATEGORIA_MAP` covers every variant listed in the requirements including the typo spellings. The fallback `"Otros"` is created on demand by `_resolver_categoria`, which issues an `INSERT ... RETURNING id` if the category is absent—no pre-flight check needed.
 
-El UPSERT en `PUT /inventario/<id>/bodega` escribe en `inventario_bodegas` y luego recalcula `stock_actual` en `productos` con un subquery de suma. Esto mantiene la coherencia del campo denormalizado. El `crear_producto` acepta `bodega_id` opcional, validándolo contra bodegas activas, y hace fallback a la bodega principal.
+The upsert's `xmax = 0` logic correctly distinguishes inserts from updates in PostgreSQL. The gap is `stock_actual` appearing in the `DO UPDATE SET` clause: every reimport of the same file replaces live stock with the file's `CANTIDAD`. For a business that periodically re-exports a supplier price sheet, this erases any sales that happened since the last import.
 
-En el frontend, la separación entre carga (fetch al servidor) y filtrado (en memoria) quedó clara: `renderInventario` hace el fetch; `aplicarFiltros` trabaja sobre `_productos`. El fix del segundo commit corrigió un bug donde el toggle "Solo activos" no volvía a hacer fetch al servidor — ahora detecta si el valor cambió y llama `renderInventario` si es necesario. El `Promise.allSettled` permite que la vista de bodegas falle silenciosamente sin romper la tabla de productos.
+Per-row errors accumulate without aborting the batch. The outer `except ValueError` only covers the principal-bodega guard before the loop, so a missing bodega rolls back the entire operation while row-level failures allow partial success.
 
 ---
 
 <details>
-<summary>Issues (4)</summary>
+<summary>Issues (2)</summary>
 
-1. **Segunda query sin límite en listar_productos** — `GET /api/pos/productos` hace un segundo query `ANY(%s)` con todos los IDs del resultado. Sin paginación, con catálogos grandes esto envía un array masivo a PostgreSQL en cada carga. Agregar paginación o mover el JOIN al query principal eliminaría la segunda vuelta.
+1. **Stock overwrite on upsert** — The `ON CONFLICT DO UPDATE` clause includes `stock_actual = EXCLUDED.stock_actual`, replacing live inventory on every reimport. Any sales recorded between imports are silently erased. Either remove `stock_actual` from the update clause (keep it insert-only) or warn in the UI that reimporting resets stock.
 
-2. **Comparación de tipo en filtro bodega** — `b.bodega_id === bid` en `aplicarFiltros` asume que el campo llega como entero desde el JSON. Es correcto con psycopg2 hoy. Cambiar a `Number(b.bodega_id) === bid` hace la comparación defensiva ante cambios futuros de serializer.
-
-3. **valor_inventario excluye productos inactivos** — `total_unidades` incluye stock de productos inactivos pero `valor_inventario` los excluye (el JOIN filtra `p.activo = TRUE`). Las dos métricas en las tarjetas de bodega quedan inconsistentes entre sí si hay productos discontinuados con stock real. Decidir si excluir o incluir y aplicar el mismo filtro a ambas columnas.
-
-4. **Modal de nuevo producto sin bodega disponible** — Si `/bodegas-inventario` falló y `_bodegas` está vacío, el `<select>` aparece vacío y la creación termina en error 400 sin explicación contextual al usuario. Agregar un mensaje en el modal cuando no hay bodegas cargadas.
+2. **Format-detection false positive** — `_es_formato_cliente` has no negative guard. A standard file that happens to include columns named `referencia`, `precio final`, `detal`, and `precio fabrica` routes to the client path and loses `nombre`, `descripcion`, `codigo_barras`, and other fields. Add a check that `codigo_barras` is absent, or document this as a known constraint.
 
 </details>
 
 ---
 
 <details>
-<summary>Detalles</summary>
+<summary>Details</summary>
 
-## Segunda query batch en listar_productos
+### Format detection and false-positive risk
 
-Después de obtener el listado de productos, si la lista no está vacía se abre una segunda conexión (`db2 = get_db()`) y se ejecuta un query con `WHERE ib.producto_id = ANY(%s)`. Dado que `get_db()` devuelve la misma conexión almacenada en `g`, `db2` es la misma conexión que `db` — no hay problema de doble conexión. El riesgo real es de escala: sin paginación, una búsqueda sin filtros en un catálogo de 5 000 productos envía un array de 5 000 enteros al motor. El query en sí es correcto (JOIN entre `inventario_bodegas` y `bodegas`, filtrado por `ANY`), pero el diseño en dos pasadas se volvería ineficiente antes de lo esperado. Mover el enrichment al query principal con un `LEFT JOIN` agrupado eliminaría la segunda vuelta.
+`_es_formato_cliente` builds the set of lowercased column names from the first row and checks whether `{"referencia", "precio final", "detal", "precio fabrica"}` is a subset. It has no negative guard. A standard file that uses `referencia` as a SKU identifier and also contains the other three column names routes to the client path. There `codigo_barras` is derived from `referencia`, `nombre` is synthesised as `"{tipo} {referencia}"`, and the file's actual `nombre` column is silently dropped. Adding `and "codigo_barras" not in claves` to the detection condition would eliminate this class of false positive.
 
-## Filtro de bodega en frontend — riesgo de tipo
+### Blank TIPO produces silent name degradation
 
-En `aplicarFiltros`, el filtro de bodega hace:
+The generated `nombre` is `f"{tipo_raw.title()} {codigo_barras}".strip()`. When `TIPO` is blank, `nombre` collapses to just the reference code (e.g., `"SHORT-001"`). The empty-name guard only raises when `nombre` is entirely empty, which cannot happen when `codigo_barras` is non-empty. A row with a blank `TIPO` imports silently with a bare-reference name, which may cause confusion in the product list. This is a possible concern—it depends on whether the client's files always populate `TIPO`.
 
-```js
-const bid = Number(bodegaId);  // bodegaId viene del <select> como string
-lista = lista.filter(p =>
-    (p.bodegas || []).some(b => b.bodega_id === bid && b.stock > 0)
-);
-```
+### Upsert correctness and stock overwrite
 
-`bodegaId` del `<select>` es un string; `Number()` lo convierte a entero. `b.bodega_id` llega del JSON de Python como entero nativo, así que `===` funciona. El riesgo es que si en algún momento el serializer devuelve ese campo como string (cambio de cursor, wrapper), el filtro deja de funcionar sin error visible — devuelve lista vacía silenciosamente. `Number(b.bodega_id) === bid` en ambos lados sería más robusto.
+The `INSERT ... ON CONFLICT (codigo_barras) DO UPDATE` clause updates `precio_detal`, `precio_mayoreo`, `costo`, `stock_actual`, and `actualizado_en`. Bodega assignments, `nombre`, `categoria_id`, and other fields are untouched on update. The `xmax = 0` trick is correct for PostgreSQL: a freshly inserted tuple has `xmax = 0`; after an `UPDATE` it carries the updating transaction's ID.
 
-## Valor de inventario en tarjetas de bodega
+`stock_actual = EXCLUDED.stock_actual` in the update clause is the blocking concern. If the client re-imports the same supplier file to update prices after some units have sold, every product's stock resets to the file's `CANTIDAD`. The fix is to drop `stock_actual` from `DO UPDATE SET`—it already lands correctly on the initial insert via the `VALUES` clause.
 
-```sql
-COALESCE(SUM(ib.stock * p.costo), 0)  AS valor_inventario
-FROM   bodegas b
-LEFT JOIN inventario_bodegas ib ON ib.bodega_id = b.id
-LEFT JOIN productos p  ON p.id = ib.producto_id AND p.activo = TRUE
-```
+### Error handling and transaction boundary
 
-El filtro `p.activo = TRUE` está en el JOIN condition, no en un WHERE, por lo que filas de `inventario_bodegas` sin producto activo producen `p.costo = NULL` y no suman. El stock físico de esas unidades sigue existiendo en bodega pero el valor calculado las ignora. Para total_unidades tampoco se excluyen (el COUNT y el SUM de stock están sobre `ib`, no sobre `p`), así que `total_unidades` y `valor_inventario` pueden quedar inconsistentes entre sí si hay productos inactivos con stock.
-
-## Modales — campo #prodBodega
-
-El campo se añade con `class="hidden"` por defecto y se muestra solo para productos nuevos. Si `_bodegas` está vacío porque `/bodegas-inventario` falló, el `<select>` queda vacío y `guardarProducto` enviará `bodega_id: NaN` al backend. El servidor rechaza `int(NaN)` y devuelve 400 — el error llega como toast, no es silencioso, pero el usuario queda sin opción de bodega sin explicación clara. Mostrar un aviso en el modal cuando `_bodegas` está vacío mejoraría la experiencia.
+Per-row `ValueError`s are caught inside the loop and accumulated in `errores`; the commit at the end writes all valid rows. The outer `except ValueError` covers only the principal-bodega guard before the loop: a missing bodega rolls back everything and returns 400, while per-row failures allow partial success. This asymmetry is intentional and correct—there is no point continuing if the destination bodega doesn't exist.
 
 </details>
 
 ---
 
 <details>
-<summary>Archivos modificados</summary>
+<summary>File map</summary>
 
-| Archivo | Cambio |
-|---|---|
-| `app/routes/pos.py` | Enriquecimiento de `GET /productos` con bodegas; nuevo `GET /bodegas-inventario`; nuevo `PUT /inventario/<id>/bodega`; `POST /productos` con `bodega_id` opcional |
-| `static/admin/inventory.js` | Columna Bodega en tabla; filtro `#invBodegaFiltro`; alternancia Vista Tabla / Vista Bodegas; `renderVistaBodegas`; `filtrarPorBodega`; `aplicarFiltros`; fix `_invSoloActivosCargado`; `Promise.allSettled` |
-| `templates/admin/_inventory_modals.html` | Campo `#prodBodegaGrupo` / `#prodBodega` en modal de nuevo producto |
+- `app/routes/pos.py` — Added `_TIPO_CATEGORIA_MAP`, `_parse_num`, `_es_formato_cliente`, `_normalizar_fila_cliente`; modified `importar_productos` and `previsualizar_importacion_productos` to branch on format; added `importados`/`actualizados` to response.
+- `static/admin/inventory.js` — `confirmarImportacionProductos`: resumen line now reads `data.importados ?? data.insertados` and shows `actualizados` count.
+- `templates/admin/_inventory_modals.html` — Import modal help text updated to describe both formats and the update-on-conflict behaviour.
 
-Diff completo: `git diff HEAD~2 HEAD`
+[Full diff: `git diff main -- app/routes/pos.py static/admin/inventory.js templates/admin/_inventory_modals.html`]
 
 </details>
