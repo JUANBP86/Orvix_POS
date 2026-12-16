@@ -506,6 +506,7 @@ def previsualizar_importacion_productos():
         return jsonify({"error": "El archivo no contiene filas"}), 400
 
     cliente_fmt = _es_formato_cliente(filas)
+    validas_dict = {}   # codigo_barras -> producto (última fila gana para formato cliente)
     validas = []
     errores = []
     codigos_vistos = set()
@@ -516,13 +517,12 @@ def previsualizar_importacion_productos():
                 fila_norm = {str(k).strip().lower(): v for k, v in fila.items() if k is not None}
                 if cliente_fmt:
                     producto = _normalizar_fila_cliente(fila_norm, indice)
-                    if producto["codigo_barras"] in codigos_vistos:
-                        raise ValueError(f"Fila {indice}: código duplicado en el archivo")
                     codigos_vistos.add(producto["codigo_barras"])
                     cur.execute("SELECT id FROM productos WHERE codigo_barras = %s",
                                 (producto["codigo_barras"],))
                     existe = cur.fetchone() is not None
                     producto["_accion"] = "actualizar" if existe else "insertar"
+                    validas_dict[producto["codigo_barras"]] = producto  # última fila gana
                 else:
                     producto = _normalizar_fila_producto(fila_norm, indice)
                     if producto["codigo_barras"] in codigos_vistos:
@@ -535,6 +535,8 @@ def previsualizar_importacion_productos():
                 validas.append(producto)
             except ValueError as error:
                 errores.append({"fila": indice, "error": str(error)})
+    if cliente_fmt:
+        validas = list(validas_dict.values())
     return jsonify({
         "validas": validas,
         "errores": errores,
@@ -574,7 +576,7 @@ def importar_productos():
                     if cliente_fmt:
                         producto = _normalizar_fila_cliente(fila_norm, indice)
                         if producto["codigo_barras"] in codigos_vistos:
-                            raise ValueError(f"Fila {indice}: código duplicado en el archivo")
+                            pass  # duplicate — last row wins, continue to upsert
                         codigos_vistos.add(producto["codigo_barras"])
                         categoria_id = _resolver_categoria(cur, producto["categoria_nombre"])
                         cur.execute(
