@@ -155,14 +155,16 @@ function crearCombobox(config) {
 
     function restoreLastValid() {
         const currentText = inp.value.trim();
-        // Check if current text matches a valid item
-        const items = getItems();
-        const q = normalizeText(currentText);
-        if (!q) {
-            selectItem("", lastValidLabel || "");
+        // If the field is empty, clear hidden value and button
+        if (!currentText) {
+            hidden.value = "";
+            lastValidId    = "";
+            lastValidLabel = "";
+            clr.classList.add("hidden");
             return;
         }
-        // Try to find exact match
+        // Check if current text matches a valid item
+        const items = getItems();
         const match = items.find(item => {
             if (item.id === "") return false;
             let expected;
@@ -174,22 +176,15 @@ function crearCombobox(config) {
             return expected.toLowerCase() === currentText.toLowerCase();
         });
         if (match) {
-            // text is valid, keep it
+            // Text is already the correct display value — nothing to do
             return;
         }
-        // restore last valid
-        if (lastValidId === "") {
-            inp.value = "";
-            clr.classList.add("hidden");
-        } else {
-            if (config.formatDisplay) {
-                inp.value = config.formatDisplay(lastValidId, lastValidLabel);
-            } else {
-                inp.value = `#${lastValidId} · ${lastValidLabel}`;
-            }
-            clr.classList.remove("hidden");
-        }
-        hidden.value = lastValidId;
+        // Partial / unrecognised text: leave the text in place but
+        // invalidate the hidden value so no stale ID gets submitted
+        hidden.value = "";
+        lastValidId    = "";
+        lastValidLabel = "";
+        clr.classList.remove("hidden");
     }
 
     function highlightItem(idx) {
@@ -459,6 +454,10 @@ function opcionesProductosPresupuesto() {
 }
 
 async function abrirModalPresupuesto(presupuestoId = null) {
+    // Guard: load catalog only if not yet populated
+    if (!_presupuestoClientes?.length || !_presupuestoProductos?.length) {
+        await cargarCatPresupuestos();
+    }
     const productoOptions = opcionesProductosPresupuesto();
     document.getElementById("presupuestoId").value = presupuestoId ? String(presupuestoId) : "";
     document.getElementById("modalPresupuestoTitulo").textContent = presupuestoId ? "Editar presupuesto" : "Nuevo presupuesto";
