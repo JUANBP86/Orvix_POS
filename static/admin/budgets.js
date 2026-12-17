@@ -34,6 +34,24 @@ function crearCombobox(config) {
     const list  = listEl;
     const hidden = hiddenEl;
 
+    // Move list to body so it is never clipped by overflow:hidden ancestors
+    if (list.parentNode !== document.body) {
+        document.body.appendChild(list);
+    }
+
+    let _scrollListener = null;
+    let _resizeListener = null;
+
+    function posicionarLista() {
+        const rect = inp.getBoundingClientRect();
+        list.style.position  = "fixed";
+        list.style.top       = (rect.bottom + 4) + "px";
+        list.style.left      = rect.left + "px";
+        list.style.width     = Math.max(rect.width, 340) + "px";
+        list.style.maxHeight = "210px";
+        list.style.zIndex    = "2000";
+    }
+
     let lastValidId    = "";
     let lastValidLabel = "";
     let highlightIndex = -1;
@@ -49,25 +67,25 @@ function crearCombobox(config) {
     function renderList(items) {
         list.innerHTML = "";
         highlightIndex = -1;
-        if (!items.length) {
+        // Filter out blank-id placeholder items — they appear only as input placeholder text
+        const visible = items.filter(item => item.id !== "");
+        if (!visible.length) {
             const li = document.createElement("li");
             li.className = "combobox-no-results";
             li.textContent = "Sin resultados";
             list.appendChild(li);
             return;
         }
-        items.forEach((item, idx) => {
+        visible.forEach((item, idx) => {
             const li = document.createElement("li");
             li.setAttribute("role", "option");
             li.setAttribute("aria-selected", "false");
             li.dataset.id    = String(item.id);
             li.dataset.label = String(item.label);
-            if (item.id === "") {
-                li.textContent = item.label;
-            } else {
-                li.innerHTML = `<span class="combobox-id">#${item.id}</span>${escapeHtml(item.label)}`
-                    + (item.sublabel ? ` <span class="combobox-sub">${escapeHtml(item.sublabel)}</span>` : "");
-            }
+            li.innerHTML =
+                `<span class="combobox-id">#${item.id}</span>` +
+                `<span class="combobox-label">${escapeHtml(item.label)}</span>` +
+                `<span class="combobox-sub">${escapeHtml(item.sublabel || "")}</span>`;
             li.addEventListener("mousedown", e => {
                 e.preventDefault();
                 selectItem(item.id, item.label);
@@ -85,14 +103,27 @@ function crearCombobox(config) {
         const q = normalizeText(inp.value);
         const filtered = q ? filterItems(items, q) : items;
         renderList(filtered);
+        posicionarLista();
         list.classList.remove("hidden");
         inp.setAttribute("aria-expanded", "true");
+        _scrollListener = () => posicionarLista();
+        _resizeListener = () => posicionarLista();
+        window.addEventListener("scroll", _scrollListener, true);
+        window.addEventListener("resize", _resizeListener);
     }
 
     function closeList() {
         list.classList.add("hidden");
         inp.setAttribute("aria-expanded", "false");
         highlightIndex = -1;
+        if (_scrollListener) {
+            window.removeEventListener("scroll", _scrollListener, true);
+            _scrollListener = null;
+        }
+        if (_resizeListener) {
+            window.removeEventListener("resize", _resizeListener);
+            _resizeListener = null;
+        }
     }
 
     function filterItems(items, q) {
@@ -228,7 +259,7 @@ function crearCombobox(config) {
 
     clr.addEventListener("click", e => {
         e.preventDefault();
-        selectItem("", "Cliente sin identificar");
+        selectItem("", "");
         inp.focus();
     });
 
@@ -474,7 +505,7 @@ async function abrirModalPresupuesto(presupuestoId = null) {
         listId:   "comboboxClienteList",
         clearId:  "presupuestoClienteClear",
         getItems: () => {
-            const items = [{ id: "", label: "Cliente sin identificar", sublabel: "" }];
+            const items = [];
             (_presupuestoClientes || []).forEach(c => {
                 const sub = [c.documento, c.telefono].filter(Boolean).join(" · ");
                 items.push({ id: String(c.id), label: c.nombre, sublabel: sub });
@@ -493,6 +524,8 @@ async function abrirModalPresupuesto(presupuestoId = null) {
 
 function cerrarModalPresupuesto() {
     document.getElementById("modalPresupuestoOverlay").classList.add("hidden");
+    // Remove any combobox lists that were moved to document.body
+    document.querySelectorAll("body > ul.combobox-list").forEach(el => el.remove());
 }
 
 function agregarLineaPresupuesto(datos = null) {
@@ -526,13 +559,13 @@ function agregarLineaPresupuesto(datos = null) {
         listEl:   wrap.querySelector(".combobox-list"),
         clearEl:  wrap.querySelector(".combobox-clear"),
         getItems: () => {
-            const items = [{ id: "", label: "Selecciona un producto", sublabel: "" }];
-            (_presupuestoProductos || []).forEach(p => {
-                const sub = p.codigo_barras || "";
-                items.push({ id: String(p.id), label: p.nombre, sublabel: sub });
-            });
-            return items;
-        },
+              const items = [];
+              (_presupuestoProductos || []).forEach(p => {
+                  const sub = p.stock_actual > 0 ? `${p.stock_actual} und` : "Sin stock";
+                  items.push({ id: String(p.id), label: p.nombre, sublabel: sub });
+              });
+              return items;
+          },
         formatDisplay: (id, label) => label,
         onChange: () => calcularTotalPresupuesto()
     });
