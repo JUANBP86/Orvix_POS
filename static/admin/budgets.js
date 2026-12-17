@@ -16,10 +16,11 @@ let _presupuestoClientes = [];
  * @param {function} [config.onChange]  - callback(id, label) cuando cambia la selección
  */
 function crearCombobox(config) {
-    const inputEl  = document.getElementById(config.inputId);
-    const hiddenEl = document.getElementById(config.hiddenId);
-    const listEl   = document.getElementById(config.listId);
-    const clearEl  = document.getElementById(config.clearId);
+    // Soportar tanto referencias directas (inputEl) como IDs (inputId)
+    const inputEl  = config.inputEl  || document.getElementById(config.inputId);
+    const hiddenEl = config.hiddenEl || document.getElementById(config.hiddenId);
+    const listEl   = config.listEl   || document.getElementById(config.listId);
+    const clearEl  = config.clearEl  || document.getElementById(config.clearId);
     if (!inputEl || !hiddenEl || !listEl || !clearEl) return;
 
     // Eliminar listeners anteriores clonando el nodo (safe re-init)
@@ -109,7 +110,13 @@ function crearCombobox(config) {
         lastValidId    = id;
         lastValidLabel = label;
         hidden.value   = id;
-        inp.value      = id === "" ? "" : `#${id} · ${label}`;
+        if (id === "") {
+            inp.value = "";
+        } else if (config.formatDisplay) {
+            inp.value = config.formatDisplay(id, label);
+        } else {
+            inp.value = `#${id} · ${label}`;
+        }
         clr.classList.toggle("hidden", id === "");
         closeList();
         if (config.onChange) config.onChange(id, label);
@@ -121,14 +128,19 @@ function crearCombobox(config) {
         const items = getItems();
         const q = normalizeText(currentText);
         if (!q) {
-            selectItem("", "Cliente sin identificar");
+            selectItem("", lastValidLabel || "");
             return;
         }
         // Try to find exact match
         const match = items.find(item => {
             if (item.id === "") return false;
-            const expected = `#${item.id} · ${item.label}`.toLowerCase();
-            return expected === currentText.toLowerCase();
+            let expected;
+            if (config.formatDisplay) {
+                expected = config.formatDisplay(item.id, item.label);
+            } else {
+                expected = `#${item.id} · ${item.label}`;
+            }
+            return expected.toLowerCase() === currentText.toLowerCase();
         });
         if (match) {
             // text is valid, keep it
@@ -139,7 +151,11 @@ function crearCombobox(config) {
             inp.value = "";
             clr.classList.add("hidden");
         } else {
-            inp.value = `#${lastValidId} · ${lastValidLabel}`;
+            if (config.formatDisplay) {
+                inp.value = config.formatDisplay(lastValidId, lastValidLabel);
+            } else {
+                inp.value = `#${lastValidId} · ${lastValidLabel}`;
+            }
             clr.classList.remove("hidden");
         }
         hidden.value = lastValidId;
@@ -481,21 +497,50 @@ function cerrarModalPresupuesto() {
 
 function agregarLineaPresupuesto(datos = null) {
     const contenedor = document.getElementById("presupuestoLineas");
-    const options = contenedor.dataset.options || opcionesProductosPresupuesto();
     const linea = document.createElement("div");
     linea.className = "presupuesto-linea presupuesto-line-grid";
     linea.innerHTML = `
-      <select class="inp presupuesto-producto" aria-label="Producto" onchange="calcularTotalPresupuesto()">
-        <option value="">Selecciona un producto</option>${options}
-      </select>
+      <div class="combobox-wrap presupuesto-producto-wrap">
+        <div class="combobox-input-row">
+          <input type="text" class="inp combobox-input presupuesto-producto-input"
+                 placeholder="Buscar producto..." autocomplete="off" role="combobox"
+                 aria-expanded="false" aria-autocomplete="list">
+          <button type="button" class="combobox-clear hidden" aria-label="Limpiar producto" tabindex="-1">×</button>
+          <span class="combobox-arrow" aria-hidden="true">▾</span>
+        </div>
+        <ul class="combobox-list hidden" role="listbox"></ul>
+        <input type="hidden" class="presupuesto-producto" value="">
+      </div>
       <span class="presupuesto-stock-status is-unselected" role="status">Selecciona producto</span>
       <input class="inp presupuesto-cantidad" type="number" min="1" step="1" value="${datos?.cantidad || 1}" aria-label="Cantidad" oninput="calcularTotalPresupuesto()">
       <span class="presupuesto-unit-price" aria-label="Precio unitario">—</span>
       <input class="inp presupuesto-descuento" type="number" min="0" step="0.01" value="${datos?.descuento || 0}" aria-label="Descuento de línea" oninput="calcularTotalPresupuesto()">
       <span class="presupuesto-line-subtotal" aria-label="Subtotal de línea">$0</span>
-      <button class="btn btn-ghost btn-sm presupuesto-remove-line" type="button" aria-label="Eliminar línea" title="Eliminar línea" onclick="this.parentElement.remove();calcularTotalPresupuesto()">✕</button>`;
+      <button class="btn btn-ghost btn-sm presupuesto-remove-line" type="button" aria-label="Eliminar línea" title="Eliminar línea" onclick="this.closest('.presupuesto-linea').remove();calcularTotalPresupuesto()">✕</button>`;
     contenedor.appendChild(linea);
-    if (datos?.producto_id) linea.querySelector(".presupuesto-producto").value = String(datos.producto_id);
+
+    const wrap = linea.querySelector(".presupuesto-producto-wrap");
+    const cb = crearCombobox({
+        inputEl:  wrap.querySelector(".presupuesto-producto-input"),
+        hiddenEl: wrap.querySelector(".presupuesto-producto"),
+        listEl:   wrap.querySelector(".combobox-list"),
+        clearEl:  wrap.querySelector(".combobox-clear"),
+        getItems: () => {
+            const items = [{ id: "", label: "Selecciona un producto", sublabel: "" }];
+            (_presupuestoProductos || []).forEach(p => {
+                const sub = p.codigo_barras || "";
+                items.push({ id: String(p.id), label: p.nombre, sublabel: sub });
+            });
+            return items;
+        },
+        formatDisplay: (id, label) => label,
+        onChange: () => calcularTotalPresupuesto()
+    });
+
+    if (datos?.producto_id && cb) {
+        const productoEncontrado = (_presupuestoProductos || []).find(p => String(p.id) === String(datos.producto_id));
+        cb.preselect(String(datos.producto_id), productoEncontrado ? productoEncontrado.nombre : "");
+    }
     calcularTotalPresupuesto();
 }
 
