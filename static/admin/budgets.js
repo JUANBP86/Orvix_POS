@@ -222,6 +222,8 @@ function crearCombobox(config) {
     clr.classList.add("hidden");
     lastValidId    = "";
     lastValidLabel = "";
+
+    return { preselect: selectItem };
 }
 
 async function renderPresupuestos() {
@@ -450,7 +452,7 @@ async function abrirModalPresupuesto(presupuestoId = null) {
 
     document.getElementById("modalPresupuestoOverlay").classList.remove("hidden");
 
-    crearCombobox({
+    const cb = crearCombobox({
         inputId:  "presupuestoClienteInput",
         hiddenId: "presupuestoCliente",
         listId:   "comboboxClienteList",
@@ -465,11 +467,9 @@ async function abrirModalPresupuesto(presupuestoId = null) {
         }
     });
 
-    // Pre-seleccionar cliente al editar
-    if (clientePreseleccionadoId) {
-        document.getElementById("presupuestoCliente").value = clientePreseleccionadoId;
-        document.getElementById("presupuestoClienteInput").value = `#${clientePreseleccionadoId} · ${clientePreseleccionadoNombre}`;
-        document.getElementById("presupuestoClienteClear").classList.remove("hidden");
+    // Pre-seleccionar cliente al editar (usa la interfaz interna para mantener lastValidId/lastValidLabel)
+    if (clientePreseleccionadoId && cb) {
+        cb.preselect(clientePreseleccionadoId, clientePreseleccionadoNombre);
     }
 
     document.getElementById("presupuestoClienteInput").focus();
