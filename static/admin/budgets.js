@@ -5,6 +5,225 @@
 let _presupuestoProductos = [];
 let _presupuestoClientes = [];
 
+/**
+ * Crea un combobox de búsqueda sobre un campo existente.
+ * @param {object} config
+ * @param {string} config.inputId       - ID del <input type="text"> visible
+ * @param {string} config.hiddenId      - ID del <input type="hidden"> con el valor real
+ * @param {string} config.listId        - ID del <ul> desplegable
+ * @param {string} config.clearId       - ID del botón × limpiar
+ * @param {function} config.getItems    - función que devuelve array de {id, label, sublabel}
+ * @param {function} [config.onChange]  - callback(id, label) cuando cambia la selección
+ */
+function crearCombobox(config) {
+    const inputEl  = document.getElementById(config.inputId);
+    const hiddenEl = document.getElementById(config.hiddenId);
+    const listEl   = document.getElementById(config.listId);
+    const clearEl  = document.getElementById(config.clearId);
+    if (!inputEl || !hiddenEl || !listEl || !clearEl) return;
+
+    // Eliminar listeners anteriores clonando el nodo (safe re-init)
+    const newInput = inputEl.cloneNode(true);
+    inputEl.parentNode.replaceChild(newInput, inputEl);
+    const newClear = clearEl.cloneNode(true);
+    clearEl.parentNode.replaceChild(newClear, clearEl);
+
+    const inp   = newInput;
+    const clr   = newClear;
+    const list  = listEl;
+    const hidden = hiddenEl;
+
+    let lastValidId    = "";
+    let lastValidLabel = "";
+    let highlightIndex = -1;
+
+    function getItems() {
+        try { return config.getItems(); } catch(e) { return []; }
+    }
+
+    function normalizeText(t) {
+        return String(t || "").toLowerCase().replace(/^#/, "").trim();
+    }
+
+    function renderList(items) {
+        list.innerHTML = "";
+        highlightIndex = -1;
+        if (!items.length) {
+            const li = document.createElement("li");
+            li.className = "combobox-no-results";
+            li.textContent = "Sin resultados";
+            list.appendChild(li);
+            return;
+        }
+        items.forEach((item, idx) => {
+            const li = document.createElement("li");
+            li.setAttribute("role", "option");
+            li.setAttribute("aria-selected", "false");
+            li.dataset.id    = String(item.id);
+            li.dataset.label = String(item.label);
+            if (item.id === "") {
+                li.textContent = item.label;
+            } else {
+                li.innerHTML = `<span class="combobox-id">#${item.id}</span>${escapeHtml(item.label)}`
+                    + (item.sublabel ? ` <span class="combobox-sub">${escapeHtml(item.sublabel)}</span>` : "");
+            }
+            li.addEventListener("mousedown", e => {
+                e.preventDefault();
+                selectItem(item.id, item.label);
+            });
+            list.appendChild(li);
+        });
+    }
+
+    function escapeHtml(s) {
+        return String(s || "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+    }
+
+    function openList() {
+        const items = getItems();
+        const q = normalizeText(inp.value);
+        const filtered = q ? filterItems(items, q) : items;
+        renderList(filtered);
+        list.classList.remove("hidden");
+        inp.setAttribute("aria-expanded", "true");
+    }
+
+    function closeList() {
+        list.classList.add("hidden");
+        inp.setAttribute("aria-expanded", "false");
+        highlightIndex = -1;
+    }
+
+    function filterItems(items, q) {
+        const numeric = /^\d+$/.test(q);
+        return items.filter(item => {
+            if (item.id === "") return true; // always show "sin identificar"
+            if (numeric && String(item.id) === q) return true;
+            if (normalizeText(item.label).includes(q)) return true;
+            if (item.sublabel && normalizeText(item.sublabel).includes(q)) return true;
+            return false;
+        });
+    }
+
+    function selectItem(id, label) {
+        lastValidId    = id;
+        lastValidLabel = label;
+        hidden.value   = id;
+        inp.value      = id === "" ? "" : `#${id} · ${label}`;
+        clr.classList.toggle("hidden", id === "");
+        closeList();
+        if (config.onChange) config.onChange(id, label);
+    }
+
+    function restoreLastValid() {
+        const currentText = inp.value.trim();
+        // Check if current text matches a valid item
+        const items = getItems();
+        const q = normalizeText(currentText);
+        if (!q) {
+            selectItem("", "Cliente sin identificar");
+            return;
+        }
+        // Try to find exact match
+        const match = items.find(item => {
+            if (item.id === "") return false;
+            const expected = `#${item.id} · ${item.label}`.toLowerCase();
+            return expected === currentText.toLowerCase();
+        });
+        if (match) {
+            // text is valid, keep it
+            return;
+        }
+        // restore last valid
+        if (lastValidId === "") {
+            inp.value = "";
+            clr.classList.add("hidden");
+        } else {
+            inp.value = `#${lastValidId} · ${lastValidLabel}`;
+            clr.classList.remove("hidden");
+        }
+        hidden.value = lastValidId;
+    }
+
+    function highlightItem(idx) {
+        const lis = [...list.querySelectorAll("li:not(.combobox-no-results)")];
+        lis.forEach((li, i) => {
+            li.setAttribute("aria-selected", i === idx ? "true" : "false");
+            if (i === idx) li.scrollIntoView({ block: "nearest" });
+        });
+        highlightIndex = idx;
+    }
+
+    // ── Event listeners ──
+
+    inp.addEventListener("focus", () => openList());
+
+    inp.addEventListener("click", () => openList());
+
+    inp.addEventListener("input", () => {
+        const q = normalizeText(inp.value);
+        const items = getItems();
+        const filtered = q ? filterItems(items, q) : items;
+        renderList(filtered);
+        list.classList.remove("hidden");
+        inp.setAttribute("aria-expanded", "true");
+        // If input was cleared by typing, reset hidden
+        if (!inp.value.trim()) {
+            hidden.value = "";
+            clr.classList.add("hidden");
+        } else {
+            clr.classList.remove("hidden");
+        }
+    });
+
+    inp.addEventListener("keydown", e => {
+        const lis = [...list.querySelectorAll("li:not(.combobox-no-results)")];
+        if (e.key === "ArrowDown") {
+            e.preventDefault();
+            if (list.classList.contains("hidden")) openList();
+            const next = Math.min(highlightIndex + 1, lis.length - 1);
+            highlightItem(next);
+        } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            const prev = Math.max(highlightIndex - 1, 0);
+            highlightItem(prev);
+        } else if (e.key === "Enter") {
+            e.preventDefault();
+            if (!list.classList.contains("hidden") && highlightIndex >= 0 && lis[highlightIndex]) {
+                const li = lis[highlightIndex];
+                selectItem(li.dataset.id, li.dataset.label);
+            } else if (!list.classList.contains("hidden") && lis.length === 1) {
+                const li = lis[0];
+                selectItem(li.dataset.id, li.dataset.label);
+            }
+        } else if (e.key === "Escape") {
+            closeList();
+            restoreLastValid();
+        }
+    });
+
+    inp.addEventListener("blur", () => {
+        // Delay to allow mousedown on list items to fire first
+        setTimeout(() => {
+            closeList();
+            restoreLastValid();
+        }, 150);
+    });
+
+    clr.addEventListener("click", e => {
+        e.preventDefault();
+        selectItem("", "Cliente sin identificar");
+        inp.focus();
+    });
+
+    // Initialize with empty state
+    hidden.value = "";
+    inp.value    = "";
+    clr.classList.add("hidden");
+    lastValidId    = "";
+    lastValidLabel = "";
+}
+
 async function renderPresupuestos() {
     const main = document.getElementById("mainContent");
     main.innerHTML = spinner("Cargando presupuestos…");
@@ -185,17 +404,13 @@ function opcionesProductosPresupuesto() {
     return _presupuestoProductos.map(producto => {
         const stock = Math.max(0, Number(producto.stock_actual) || 0);
         const unidad = producto.unidad || "und";
-        const disponibilidad = stock > 0 ? `${stock} ${unidad}` : "Sin stock";
         const codigo = producto.codigo_barras ? ` · ${esc(producto.codigo_barras)}` : "";
-        return `<option value="${Number(producto.id)}">${esc(producto.nombre)} (${esc(disponibilidad)})${codigo}</option>`;
+        return `<option value="${Number(producto.id)}">${esc(producto.nombre)}${codigo}</option>`;
     }).join("");
 }
 
 async function abrirModalPresupuesto(presupuestoId = null) {
     const productoOptions = opcionesProductosPresupuesto();
-    const clienteSelect = document.getElementById("presupuestoCliente");
-    clienteSelect.innerHTML = `<option value="">Cliente sin identificar</option>` +
-        _presupuestoClientes.map(c => `<option value="${Number(c.id)}">${esc(c.nombre)} · Cliente #${Number(c.numero_cliente)}</option>`).join("");
     document.getElementById("presupuestoId").value = presupuestoId ? String(presupuestoId) : "";
     document.getElementById("modalPresupuestoTitulo").textContent = presupuestoId ? "Editar presupuesto" : "Nuevo presupuesto";
     document.getElementById("formPresupuesto").reset();
@@ -203,11 +418,18 @@ async function abrirModalPresupuesto(presupuestoId = null) {
     document.getElementById("presupuestoLineas").innerHTML = "";
     document.getElementById("presupuestoLineas").dataset.options = productoOptions;
 
+    let clientePreseleccionadoId = "";
+    let clientePreseleccionadoNombre = "";
+
     if (presupuestoId) {
         try {
             const data = await api("GET", `/presupuestos/${presupuestoId}`);
             const p = data.presupuesto;
-            clienteSelect.value = p.cliente_id ? String(p.cliente_id) : "";
+            clientePreseleccionadoId = p.cliente_id ? String(p.cliente_id) : "";
+            if (clientePreseleccionadoId) {
+                const c = (_presupuestoClientes || []).find(cl => String(cl.id) === clientePreseleccionadoId);
+                clientePreseleccionadoNombre = c ? c.nombre : "";
+            }
             document.getElementById("presupuestoTipo").value = p.tipo_venta;
             document.getElementById("presupuestoVigencia").value = p.vigencia_hasta || "";
             document.getElementById("presupuestoDescuento").value = p.descuento;
@@ -225,8 +447,32 @@ async function abrirModalPresupuesto(presupuestoId = null) {
     } else {
         agregarLineaPresupuesto();
     }
+
     document.getElementById("modalPresupuestoOverlay").classList.remove("hidden");
-    document.getElementById("presupuestoCliente").focus();
+
+    crearCombobox({
+        inputId:  "presupuestoClienteInput",
+        hiddenId: "presupuestoCliente",
+        listId:   "comboboxClienteList",
+        clearId:  "presupuestoClienteClear",
+        getItems: () => {
+            const items = [{ id: "", label: "Cliente sin identificar", sublabel: "" }];
+            (_presupuestoClientes || []).forEach(c => {
+                const sub = [c.documento, c.telefono].filter(Boolean).join(" · ");
+                items.push({ id: String(c.id), label: c.nombre, sublabel: sub });
+            });
+            return items;
+        }
+    });
+
+    // Pre-seleccionar cliente al editar
+    if (clientePreseleccionadoId) {
+        document.getElementById("presupuestoCliente").value = clientePreseleccionadoId;
+        document.getElementById("presupuestoClienteInput").value = `#${clientePreseleccionadoId} · ${clientePreseleccionadoNombre}`;
+        document.getElementById("presupuestoClienteClear").classList.remove("hidden");
+    }
+
+    document.getElementById("presupuestoClienteInput").focus();
 }
 
 function cerrarModalPresupuesto() {
@@ -405,4 +651,11 @@ async function confirmarConversionPresupuesto() {
         toast(e.message, "error");
     }
 }
+
+// FUTURO: crearCombobox puede reutilizarse para los selectores de producto en las líneas
+// del presupuesto. Cada línea generada en agregarLineaPresupuesto() tendría que:
+// 1. Reemplazar el <select class="presupuesto-producto"> por la estructura combobox-wrap
+// 2. Generar IDs únicos por línea (ej: "presupuestoProductoInput-0", "presupuestoProductoInput-1")
+// 3. Llamar crearCombobox({inputId, hiddenId, listId, clearId, getItems: () => items de _presupuestoProductos})
+// Se deja como mejora futura para no romper calcularTotalPresupuesto() que depende de .presupuesto-producto.
 
