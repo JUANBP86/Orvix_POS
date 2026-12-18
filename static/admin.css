@@ -725,6 +725,7 @@
     .table-toolbar { padding: 10px; }
   }
   @media print {
+    @page { size: auto; margin: 0mm; }
     body.report-printing .topbar,
     body.report-printing .sidebar,
     body.report-printing #toastContainer { display: none !important; }
@@ -751,7 +752,12 @@
       position: fixed; inset: 0; width: 100%; max-height: none; overflow: visible;
       margin: 0; padding: 18px; border: 0; border-radius: 0; box-shadow: none;
     }
-    body.printing-document .presupuesto-quote-document { max-width: none; padding: 0; }
+    body.printing-document .presupuesto-quote-document {
+      max-width: none;
+      width: 100%;
+      box-shadow: none;
+      padding: 15mm 18mm;
+    }
     body.printing-document .presupuesto-quote-table thead { display: table-header-group; }
     body.printing-document .presupuesto-quote-table tr,
     body.printing-document .presupuesto-quote-client,

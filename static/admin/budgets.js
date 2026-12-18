@@ -83,9 +83,9 @@ function crearCombobox(config) {
             li.dataset.id    = String(item.id);
             li.dataset.label = String(item.label);
             li.innerHTML =
-                `<span class="combobox-id">#${item.id}</span>` +
+                (config.showId !== false ? `<span class="combobox-id">#${item.id}</span>` : "") +
                 `<span class="combobox-label">${escapeHtml(item.label)}</span>` +
-                `<span class="combobox-sub">${escapeHtml(item.sublabel || "")}</span>`;
+                (config.showSublabel !== false && item.sublabel ? `<span class="combobox-sub">${escapeHtml(item.sublabel)}</span>` : "");
             li.addEventListener("mousedown", e => {
                 e.preventDefault();
                 selectItem(item.id, item.label);
@@ -129,8 +129,8 @@ function crearCombobox(config) {
     function filterItems(items, q) {
         const numeric = /^\d+$/.test(q);
         return items.filter(item => {
-            if (item.id === "") return true; // always show "sin identificar"
-            if (numeric && String(item.id) === q) return true;
+            if (item.id === "") return false; // placeholder never shown in list
+            if (numeric && String(item.id).includes(q)) return true;
             if (normalizeText(item.label).includes(q)) return true;
             if (item.sublabel && normalizeText(item.sublabel).includes(q)) return true;
             return false;
@@ -557,11 +557,12 @@ function agregarLineaPresupuesto(datos = null) {
         hiddenEl: wrap.querySelector(".presupuesto-producto"),
         listEl:   wrap.querySelector(".combobox-list"),
         clearEl:  wrap.querySelector(".combobox-clear"),
+        showId:       false,
+        showSublabel: false,
         getItems: () => {
               const items = [];
               (_presupuestoProductos || []).forEach(p => {
-                  const sub = p.stock_actual > 0 ? `${p.stock_actual} und` : "Sin stock";
-                  items.push({ id: String(p.id), label: p.nombre, sublabel: sub });
+                  items.push({ id: String(p.id), label: p.nombre, sublabel: "" });
               });
               return items;
           },
