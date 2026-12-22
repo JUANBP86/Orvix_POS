@@ -1,368 +1,430 @@
-# Implementation Plan — Client-format Excel import
+# Implementation Plan
 
-## Background (read before coding)
-
-The existing import pipeline has three layers:
-
-1. **`_leer_archivo_productos(file)`** — reads CSV or XLSX, returns a list of plain dicts with lowercased header keys.
-2. **`_normalizar_fila_producto(fila, numero_fila)`** — maps known aliases to canonical field names, validates types, and returns a clean product dict.
-3. **`importar_productos` / `previsualizar_importacion_productos`** — orchestrate reading, normalising, DB upsert/check, and returning the response.
-
-The plan adds a parallel normaliser for the client format, auto-detects which path to take inside each endpoint, and updates the JS/HTML to handle the new response shape.
+Files touched: `static/admin/budgets.js`, `static/admin.css`  
+Template (`templates/admin/_budget_modals.html`) does **not** need changes — the HTML structure is already correct.
 
 ---
 
-## Plan
+- [ ] 1. **Move `<ul class="combobox-list">` to `document.body` and implement `position:fixed` via `posicionarLista()`**
 
-- [ ] 1. Add `_es_formato_cliente(filas)` and `_normalizar_fila_cliente(fila, numero_fila)` to `pos.py`.
+  Inside `crearCombobox`, after the existing guard (`if (!inputEl || …) return;`) and after `const list = listEl;`, detach the `<ul>` from wherever it currently lives in the DOM and re-append it to `document.body`. Store scroll/resize listener refs on the closure so they can be removed on close. Add `posicionarLista()` that reads `inp.getBoundingClientRect()` and sets the list's style directly.
 
-  **What to do:**
+  **What to find** (in `crearCombobox`, after `const hidden = hiddenEl;`):
 
-  Add two new module-level helper functions immediately below `_normalizar_fila_producto` (around line 395 in pos.py).
+  ```js
+  let lastValidId    = "";
+  ```
 
-  **`_es_formato_cliente(filas: list[dict]) -> bool`**
-  - If `filas` is empty, return `False`.
-  - Take the keys of the first dict, strip whitespace, lowercase each one.
-  - Return `True` only when all four strings `"referencia"`, `"precio final"`, `"detal"`, `"precio fabrica"` are present in that set.
+  **Replace with:**
 
-  **`_normalizar_fila_cliente(fila: dict, numero_fila: int) -> dict`**
+  ```js
+  // Move list to body so it is never clipped by overflow:hidden ancestors
+  if (list.parentNode !== document.body) {
+      document.body.appendChild(list);
+  }
 
-  Input: one raw dict from `_leer_archivo_productos` (keys already lowercased and stripped by the caller).
+  let _scrollListener = null;
+  let _resizeListener = null;
 
-  Steps:
-  1. Extract column values using these keys (all already lowercase at this point):
-     - `tipo` → raw string, strip, title-case for the nombre field; strip+upper for the mapping table
-     - `referencia` → strip spaces and strip trailing `*` characters with `.rstrip("* ")` → `codigo_barras` and `referencia`
-     - `precio final` → `precio_mayoreo`
-     - `detal` → `precio_detal`
-     - `precio fabrica` → `costo`
-     - `cantidad` → `stock_actual` (default 0 if absent/None/empty)
+  function posicionarLista() {
+      const rect = inp.getBoundingClientRect();
+      list.style.position  = "fixed";
+      list.style.top       = (rect.bottom + 4) + "px";
+      list.style.left      = rect.left + "px";
+      list.style.width     = Math.max(rect.width, 340) + "px";
+      list.style.maxHeight = "210px";
+      list.style.zIndex    = "2000";
+  }
 
-  2. Build `codigo_barras`:
-     ```python
-     raw_ref = str(fila.get("referencia") or "").strip()
-     codigo_barras = raw_ref.rstrip("* ").strip()
-     ```
-     Raise `ValueError(f"Fila {numero_fila}: REFERENCIA es obligatoria")` if `codigo_barras` is empty after cleaning.
+  let lastValidId    = "";
+  ```
 
-  3. Build `nombre`:
-     ```python
-     tipo_raw = str(fila.get("tipo") or "").strip()
-     nombre = f"{tipo_raw.title()} {codigo_barras}".strip()
-     ```
-     If `nombre` is empty (both TIPO and REFERENCIA missing), raise `ValueError(f"Fila {numero_fila}: TIPO y REFERENCIA son obligatorios")`.
+  Then replace the **existing `openList` function**:
 
-  4. Parse numeric fields with `_parse_num(val, campo, numero_fila)` (see edge cases below):
-     ```python
-     precio_mayoreo = _parse_num(fila.get("precio final"), "PRECIO FINAL", numero_fila)
-     precio_detal   = _parse_num(fila.get("detal"),        "DETAL",         numero_fila)
-     costo          = _parse_num(fila.get("precio fabrica"),"PRECIO FABRICA",numero_fila)
-     ```
-     Values must be `>= 0` and finite; raise `ValueError` otherwise.
-
-  5. Parse `cantidad`:
-     ```python
-     raw_cant = fila.get("cantidad")
-     stock_actual = int(float(raw_cant)) if raw_cant not in (None, "", "N/A") else 0
-     ```
-     Raise `ValueError` if the conversion fails or the result is negative.
-
-  6. Resolve `categoria_id` using the mapping table (see below). Do **not** call `_resolver_categoria` yet — the caller will do so because it already has an open cursor.
-
-  7. Return:
-     ```python
-     {
-         "codigo_barras":           codigo_barras,
-         "referencia":              codigo_barras,  # same cleaned value
-         "nombre":                  nombre,
-         "categoria_nombre":        _TIPO_CATEGORIA_MAP.get(tipo_raw.strip().upper(), "Otros"),
-         "precio_mayoreo":          precio_mayoreo,
-         "precio_detal":            precio_detal,
-         "costo":                   costo,
-         "stock_actual":            stock_actual,
-     }
-     ```
-     Note the key `"categoria_nombre"` (string) instead of `"categoria_id"` (int) — the endpoint resolves it via `_resolver_categoria`.
-
-  **Category mapping constant** — add above both new functions:
-  ```python
-  _TIPO_CATEGORIA_MAP: dict[str, str] = {
-      "SHORT":        "Shorts",
-      "PANTALON":     "Pantalones",
-      "BLUSA":        "Blusas",
-      "CONJUNTO":     "Conjuntos",
-      "VESTIDO":      "Vestidos",
-      "ENTERIZO":     "Enterizos",
-      "ENTRIZO":      "Enterizos",
-      "JEAN":         "Jeans",
-      "JEANS":        "Jeans",
-      "JENAS":        "Jeans",
-      "BERMUDA":      "Bermudas",
-      "BERUDA LARGA": "Bermudas",
-      "BURMUDA":      "Bermudas",
-      "CAPRI":        "Capris",
-      "LEGGIN":       "Leggings",
-      "FALDA":        "Faldas",
-      "CHAQUETA":     "Chaquetas",
-      "CHALECO":      "Chalecos",
-      "BUZO":         "Buzos",
-      "CAMISETA":     "Camisetas",
+  ```js
+  function openList() {
+      const items = getItems();
+      const q = normalizeText(inp.value);
+      const filtered = q ? filterItems(items, q) : items;
+      renderList(filtered);
+      posicionarLista();
+      list.classList.remove("hidden");
+      inp.setAttribute("aria-expanded", "true");
+      _scrollListener = () => posicionarLista();
+      _resizeListener = () => posicionarLista();
+      window.addEventListener("scroll", _scrollListener, true);
+      window.addEventListener("resize", _resizeListener);
   }
   ```
-  Anything not in this map → `"Otros"`.
 
-  **`_parse_num` helper** (also add as a module-level function near the other helpers):
-  ```python
-  def _parse_num(val, campo: str, numero_fila: int) -> float:
-      if val is None or str(val).strip() == "":
-          return 0.0
-      try:
-          result = float(str(val).replace(",", "."))
-      except (TypeError, ValueError):
-          raise ValueError(f"Fila {numero_fila}: {campo} debe ser numérico")
-      if not math.isfinite(result):
-          raise ValueError(f"Fila {numero_fila}: {campo} debe ser finito")
-      if result < 0:
-          raise ValueError(f"Fila {numero_fila}: {campo} no puede ser negativo")
-      return round(result, 2)
+  And replace the **existing `closeList` function**:
+
+  ```js
+  function closeList() {
+      list.classList.add("hidden");
+      inp.setAttribute("aria-expanded", "false");
+      highlightIndex = -1;
+      if (_scrollListener) {
+          window.removeEventListener("scroll", _scrollListener, true);
+          _scrollListener = null;
+      }
+      if (_resizeListener) {
+          window.removeEventListener("resize", _resizeListener);
+          _resizeListener = null;
+      }
+  }
   ```
 
-  **Files:** `d:\juan\juan perso\Pos_Macromed\app\routes\pos.py`
-
-  **Verify:** The file must be syntactically valid Python. Run:
-  ```
-  python -c "import py_compile; py_compile.compile(r'd:\\juan\\juan perso\\Pos_Macromed\\app\\routes\\pos.py', doraise=True)"
-  ```
-  Expected: no output / exit code 0.
+  Files: `static/admin/budgets.js`  
+  Verify: Open the modal, add a product line, click the product combobox → the dropdown appears visually on top of all rows without pushing content down, and repositions when the user scrolls the modal.
 
 ---
 
-- [ ] 2. Update `previsualizar_importacion_productos` to handle both formats.
+- [ ] 2. **Clean up orphan `<ul>` elements when `cerrarModalPresupuesto` is called**
 
-  **What to do:**
+  Replace the existing `cerrarModalPresupuesto` function:
 
-  After `filas = _leer_archivo_productos(archivo)` and the empty check, detect the format:
+  **Find:**
 
-  ```python
-  cliente_fmt = _es_formato_cliente(filas)
+  ```js
+  function cerrarModalPresupuesto() {
+      document.getElementById("modalPresupuestoOverlay").classList.add("hidden");
+  }
   ```
 
-  Replace the existing `for indice, fila in enumerate(filas, start=2):` loop body with a branch:
+  **Replace with:**
 
-  ```python
-  for indice, fila in enumerate(filas, start=2):
-      try:
-          fila_norm = {str(k).strip().lower(): v for k, v in fila.items() if k is not None}
-          if cliente_fmt:
-              producto = _normalizar_fila_cliente(fila_norm, indice)
-              # For preview only: check for duplicate codigo_barras in-file
-              if producto["codigo_barras"] in codigos_vistos:
-                  raise ValueError(f"Fila {indice}: código duplicado en el archivo")
-              codigos_vistos.add(producto["codigo_barras"])
-              # Look up whether the product exists (update vs insert preview)
-              cur.execute("SELECT id FROM productos WHERE codigo_barras = %s",
-                          (producto["codigo_barras"],))
-              existe = cur.fetchone() is not None
-              producto["_accion"] = "actualizar" if existe else "insertar"
-          else:
-              producto = _normalizar_fila_producto(fila_norm, indice)
-              if producto["codigo_barras"] in codigos_vistos:
-                  raise ValueError(f"Fila {indice}: código_barras duplicado dentro del archivo")
-              codigos_vistos.add(producto["codigo_barras"])
-              cur.execute("SELECT id FROM productos WHERE codigo_barras = %s",
-                          (producto["codigo_barras"],))
-              if cur.fetchone():
-                  raise ValueError(f"Fila {indice}: el código {producto['codigo_barras']} ya existe")
-          validas.append(producto)
-      except ValueError as error:
-          errores.append({"fila": indice, "error": str(error)})
+  ```js
+  function cerrarModalPresupuesto() {
+      document.getElementById("modalPresupuestoOverlay").classList.add("hidden");
+      // Remove any combobox lists that were moved to document.body
+      document.querySelectorAll("body > ul.combobox-list").forEach(el => el.remove());
+  }
   ```
 
-  The response already returns `total_validas`, `total_errores`, `validas`, `errores` — keep those keys intact. Add `"formato": "cliente"` or `"formato": "estandar"` to the response for debugging, but do not change the fields the frontend depends on.
-
-  **Files:** `d:\juan\juan perso\Pos_Macromed\app\routes\pos.py`
-
-  **Verify:** Same syntax check as item 1. No server restart needed yet.
+  Files: `static/admin/budgets.js`  
+  Verify: Open the modal, open a combobox dropdown, then close the modal via "Volver" or the ✕ button. Inspect `document.body` in DevTools — no stray `<ul class="combobox-list">` elements remain.
 
 ---
 
-- [ ] 3. Update `importar_productos` to handle both formats.
+- [ ] 3. **Fix `renderList` to skip items with `id === ""` and use the three-`<span>` layout**
 
-  **What to do:**
+  **Find** the existing `renderList` function (the whole body, from `list.innerHTML = ""` to the closing `}`):
 
-  After reading and validating the file, detect format:
-
-  ```python
-  cliente_fmt = _es_formato_cliente(filas)
+  ```js
+  function renderList(items) {
+      list.innerHTML = "";
+      highlightIndex = -1;
+      if (!items.length) {
+          const li = document.createElement("li");
+          li.className = "combobox-no-results";
+          li.textContent = "Sin resultados";
+          list.appendChild(li);
+          return;
+      }
+      items.forEach((item, idx) => {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.setAttribute("aria-selected", "false");
+          li.dataset.id    = String(item.id);
+          li.dataset.label = String(item.label);
+          if (item.id === "") {
+              li.textContent = item.label;
+          } else {
+              li.innerHTML = `<span class="combobox-id">#${item.id}</span>${escapeHtml(item.label)}`
+                  + (item.sublabel ? ` <span class="combobox-sub">${escapeHtml(item.sublabel)}</span>` : "");
+          }
+          li.addEventListener("mousedown", e => {
+              e.preventDefault();
+              selectItem(item.id, item.label);
+          });
+          list.appendChild(li);
+      });
+  }
   ```
 
-  Rename the existing counters:
-  ```python
-  insertados = 0
-  actualizados = 0
+  **Replace with:**
+
+  ```js
+  function renderList(items) {
+      list.innerHTML = "";
+      highlightIndex = -1;
+      // Filter out blank-id placeholder items — they appear only as input placeholder text
+      const visible = items.filter(item => item.id !== "");
+      if (!visible.length) {
+          const li = document.createElement("li");
+          li.className = "combobox-no-results";
+          li.textContent = "Sin resultados";
+          list.appendChild(li);
+          return;
+      }
+      visible.forEach((item, idx) => {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.setAttribute("aria-selected", "false");
+          li.dataset.id    = String(item.id);
+          li.dataset.label = String(item.label);
+          li.innerHTML =
+              `<span class="combobox-id">#${item.id}</span>` +
+              `<span class="combobox-label">${escapeHtml(item.label)}</span>` +
+              `<span class="combobox-sub">${escapeHtml(item.sublabel || "")}</span>`;
+          li.addEventListener("mousedown", e => {
+              e.preventDefault();
+              selectItem(item.id, item.label);
+          });
+          list.appendChild(li);
+      });
+  }
   ```
 
-  Replace the existing per-row processing block with:
-
-  ```python
-  for indice, fila in enumerate(filas, start=2):
-      try:
-          fila_norm = {str(k).strip().lower(): v for k, v in fila.items() if k is not None}
-          if cliente_fmt:
-              producto = _normalizar_fila_cliente(fila_norm, indice)
-              if producto["codigo_barras"] in codigos_vistos:
-                  raise ValueError(f"Fila {indice}: código duplicado en el archivo")
-              codigos_vistos.add(producto["codigo_barras"])
-              categoria_id = _resolver_categoria(cur, producto["categoria_nombre"])
-              cur.execute(
-                  """INSERT INTO productos
-                       (codigo_barras, referencia, nombre, categoria_id,
-                        precio_detal, precio_mayoreo,
-                        cantidad_minima_mayoreo, costo,
-                        stock_actual, stock_minimo, unidad)
-                     VALUES (%s, %s, %s, %s, %s, %s, 6, %s, %s, 2, 'und')
-                     ON CONFLICT (codigo_barras) DO UPDATE
-                       SET precio_detal    = EXCLUDED.precio_detal,
-                           precio_mayoreo  = EXCLUDED.precio_mayoreo,
-                           costo           = EXCLUDED.costo,
-                           stock_actual    = EXCLUDED.stock_actual,
-                           actualizado_en  = NOW()
-                     RETURNING id, (xmax = 0) AS inserted""",
-                  (
-                      producto["codigo_barras"],
-                      producto["referencia"],
-                      producto["nombre"],
-                      categoria_id,
-                      producto["precio_detal"],
-                      producto["precio_mayoreo"],
-                      producto["costo"],
-                      producto["stock_actual"],
-                  ),
-              )
-              row = cur.fetchone()
-              if row["inserted"]:
-                  insertados += 1
-              else:
-                  actualizados += 1
-              # Do NOT insert into inventario_bodegas (spec requirement)
-          else:
-              # ── existing standard-format path ──────────────────
-              producto = _normalizar_fila_producto(fila_norm, indice)
-              if producto["codigo_barras"] in codigos_vistos:
-                  raise ValueError(f"Fila {indice}: código_barras duplicado dentro del archivo")
-              codigos_vistos.add(producto["codigo_barras"])
-              cur.execute("SELECT id FROM productos WHERE codigo_barras = %s",
-                          (producto["codigo_barras"],))
-              if cur.fetchone():
-                  raise ValueError(f"Fila {indice}: el código {producto['codigo_barras']} ya existe")
-              categoria_id = _resolver_categoria(cur, producto["categoria"])
-              cur.execute(
-                  """INSERT INTO productos
-                       (codigo_barras, referencia, nombre, descripcion, categoria_id,
-                        precio_detal, precio_mayoreo, cantidad_minima_mayoreo, costo,
-                        stock_actual, stock_minimo, unidad)
-                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                     RETURNING id""",
-                  (
-                      producto["codigo_barras"], producto["referencia"], producto["nombre"],
-                      producto["descripcion"], categoria_id, producto["precio_detal"],
-                      producto["precio_mayoreo"], producto["cantidad_minima_mayoreo"],
-                      producto["costo"], producto["stock_inicial"],
-                      producto["stock_minimo"], producto["unidad"],
-                  ),
-              )
-              producto_id = cur.fetchone()["id"]
-              cur.execute(
-                  """INSERT INTO inventario_bodegas(producto_id, bodega_id, stock)
-                     VALUES (%s, %s, %s)
-                     ON CONFLICT (producto_id, bodega_id)
-                     DO UPDATE SET stock = EXCLUDED.stock, actualizado_en = NOW()""",
-                  (producto_id, bodega["id"], producto["stock_inicial"]),
-              )
-              insertados += 1
-      except ValueError as error:
-          errores.append({"fila": indice, "error": str(error)})
-  ```
-
-  **Note on `(xmax = 0) AS inserted`:** In PostgreSQL, `xmax = 0` is `TRUE` for a freshly inserted row and `FALSE` for an updated row in an `ON CONFLICT DO UPDATE`. This is a standard idiom for distinguishing inserts from updates in a single upsert statement.
-
-  **Response** — replace the existing `return jsonify(...)` with:
-  ```python
-  return jsonify({
-      "message": f"{insertados} producto(s) importado(s), {actualizados} actualizado(s)",
-      "insertados": insertados,       # backward-compat alias
-      "importados": insertados,       # new canonical name
-      "actualizados": actualizados,
-      "errores": errores,
-  })
-  ```
-
-  **Standard-format bodega guard** — the existing code fetches the principal bodega before the loop. Keep that fetch in place; in the new code it is only used by the standard-format branch, so if `cliente_fmt` is `True` and there is no principal bodega, it still raises early. That is acceptable — if for some reason the principal bodega disappears, we still want to guard. No change needed here.
-
-  **Files:** `d:\juan\juan perso\Pos_Macromed\app\routes\pos.py`
-
-  **Verify:** Syntax check:
-  ```
-  python -c "import py_compile; py_compile.compile(r'd:\\juan\\juan perso\\Pos_Macromed\\app\\routes\\pos.py', doraise=True)"
-  ```
-  Then start the Flask development server and POST a minimal client-format XLSX (one row: `TIPO=CAMISETA, REFERENCIA=H998*, PRECIO FINAL=50000, DETAL=60000, PRECIO FABRICA=12000, CANTIDAD=5`) to `/api/pos/productos/importar`. Expect `{"importados":1,"actualizados":0,"insertados":1,"errores":[]}`. POST the same file a second time and expect `{"importados":0,"actualizados":1,"insertados":0,"errores":[]}`.
+  Files: `static/admin/budgets.js`  
+  Verify: Open the client combobox — "Cliente sin identificar" does not appear in the dropdown list. Open a product combobox — "Selecciona un producto" does not appear. Each row shows `#id  Name  sublabel` in three spans.
 
 ---
 
-- [ ] 4. Update `confirmarImportacionProductos` in `inventory.js`.
+- [ ] 4. **Fix the clear button to call `selectItem("", "")` instead of `selectItem("", "Cliente sin identificar")`**
 
-  **What to do:**
+  **Find:**
 
-  Locate the line:
-  ```javascript
-  resumen.textContent = `${data.insertados} producto(s) importado(s) · ${data.errores.length} omitido(s)`;
-  ```
-  Replace it with:
-  ```javascript
-  const importados  = data.importados  ?? data.insertados ?? 0;
-  const actualizados = data.actualizados ?? 0;
-  resumen.textContent = `${importados} producto(s) nuevos · ${actualizados} actualizado(s) · ${data.errores.length} omitido(s)`;
+  ```js
+  clr.addEventListener("click", e => {
+      e.preventDefault();
+      selectItem("", "Cliente sin identificar");
+      inp.focus();
+  });
   ```
 
-  **Files:** `d:\juan\juan perso\Pos_Macromed\static\admin\inventory.js`
+  **Replace with:**
 
-  **Verify:** Open the browser, trigger a client-format import, and confirm the resumen line reads e.g. `"3 producto(s) nuevos · 0 actualizado(s) · 0 omitido(s)"`. Trigger the same file again and confirm it reads `"0 producto(s) nuevos · 3 actualizado(s) · 0 omitido(s)"`.
+  ```js
+  clr.addEventListener("click", e => {
+      e.preventDefault();
+      selectItem("", "");
+      inp.focus();
+  });
+  ```
+
+  Files: `static/admin/budgets.js`  
+  Verify: Select a client, then click ×. The input clears and the hidden field is empty (`""`).
 
 ---
 
-- [ ] 5. Update the help text in the import modal in `_inventory_modals.html`.
+- [ ] 5. **Change the product `getItems` to use stock as sublabel and remove both placeholder items**
 
-  **What to do:**
+  **Find** the `getItems` callback inside `agregarLineaPresupuesto`:
 
-  Locate the existing `<p>` tag inside `#modalImportarProductosOverlay`:
-  ```html
-  <p style="font-size:.78rem;color:var(--muted);margin:0;">
-    Se insertan solo productos nuevos. Los códigos existentes y las filas duplicadas se reportarán como error.
-  </p>
-  ```
-  Replace it with:
-  ```html
-  <p style="font-size:.78rem;color:var(--muted);margin:0;">
-    Acepta dos formatos: <strong>Formato estándar del sistema</strong> (CSV/XLSX con columnas: codigo_barras, nombre, etc.) o <strong>Formato de tienda</strong> (XLSX con columnas: TIPO, REFERENCIA, PRECIO FINAL, DETAL, PRECIO FABRICA, CANTIDAD). El sistema detecta el formato automáticamente.
-  </p>
+  ```js
+        getItems: () => {
+              const items = [{ id: "", label: "Selecciona un producto", sublabel: "" }];
+              (_presupuestoProductos || []).forEach(p => {
+                  const sub = p.codigo_barras || "";
+                  items.push({ id: String(p.id), label: p.nombre, sublabel: sub });
+              });
+              return items;
+          },
   ```
 
-  **Files:** `d:\juan\juan perso\Pos_Macromed\templates\admin\_inventory_modals.html`
+  **Replace with:**
 
-  **Verify:** Open the browser, click "↑ Importar CSV/XLSX", and confirm the new help text is visible in the modal. No JS errors in the console.
+  ```js
+        getItems: () => {
+              const items = [];
+              (_presupuestoProductos || []).forEach(p => {
+                  const sub = p.stock_actual > 0 ? `${p.stock_actual} und` : "Sin stock";
+                  items.push({ id: String(p.id), label: p.nombre, sublabel: sub });
+              });
+              return items;
+          },
+  ```
+
+  Then **find** the client `getItems` callback inside `abrirModalPresupuesto`:
+
+  ```js
+        getItems: () => {
+              const items = [{ id: "", label: "Cliente sin identificar", sublabel: "" }];
+              (_presupuestoClientes || []).forEach(c => {
+                  const sub = [c.documento, c.telefono].filter(Boolean).join(" · ");
+                  items.push({ id: String(c.id), label: c.nombre, sublabel: sub });
+              });
+              return items;
+          }
+  ```
+
+  **Replace with:**
+
+  ```js
+        getItems: () => {
+              const items = [];
+              (_presupuestoClientes || []).forEach(c => {
+                  const sub = [c.documento, c.telefono].filter(Boolean).join(" · ");
+                  items.push({ id: String(c.id), label: c.nombre, sublabel: sub });
+              });
+              return items;
+          }
+  ```
+
+  Files: `static/admin/budgets.js`  
+  Verify: Open a product combobox — each option shows stock (e.g. `931 und` or `Sin stock`) in the third span. No blank first option in either combobox.
 
 ---
 
-## Edge cases and decisions
+- [ ] 6. **CSS: update `.presupuesto-line-grid` column widths**
 
-| Case | Decision |
-|------|----------|
-| TIPO key is missing or blank in a client-format row | `tipo_raw` is `""`, `nombre` becomes just the `codigo_barras`, category maps to `"Otros"`. Not an error. |
-| REFERENCIA is `"H998*"` or `"H998 *"` | `.rstrip("* ").strip()` → `"H998"`. |
-| CANTIDAD cell is `None`, `""`, `"N/A"` | `stock_actual = 0`. |
-| PRECIO FABRICA is `""` or missing | `_parse_num` returns `0.0`. |
-| Numbers stored with comma decimals (e.g. `"12,5"`) | `_parse_num` replaces `,` with `.` before converting. |
-| Duplicate REFERENCIA within the same file (client format) | Reported as `ValueError` per row, not a hard stop. The other rows continue. |
-| `_resolver_categoria` with `"Otros"` | The function does `ON CONFLICT (nombre) DO NOTHING` semantically — it first tries `SELECT`, then inserts. The `categorias.nombre` column has a `UNIQUE` constraint, so a concurrent insert of `"Otros"` is safe. |
-| Standard-format rows where `codigo_barras` already exists | Existing behaviour preserved: reported as an error, skipped. |
-| `(xmax = 0)` trick on RDS/Aurora | Standard PostgreSQL behaviour, supported by all PostgreSQL-compatible Aurora versions. |
+  **Find** in `admin.css`:
+
+  ```css
+  .presupuesto-line-grid {
+    display: grid;
+    grid-template-columns: minmax(190px, 2fr) minmax(140px, 1.35fr) 76px 110px 92px 110px 34px;
+    align-items: center; gap: 8px; min-width: 850px;
+  }
+  ```
+
+  **Replace the `grid-template-columns` line only:**
+
+  ```css
+  .presupuesto-line-grid {
+    display: grid;
+    grid-template-columns: minmax(190px, 2.2fr) minmax(130px, 1.3fr) 76px 90px 80px 90px 36px;
+    align-items: center; gap: 8px; min-width: 850px;
+  }
+  ```
+
+  Files: `static/admin.css`  
+  Verify: Reload the page and open the budget modal → the product column is wider, all columns fit without horizontal overflow.
+
+---
+
+- [ ] 7. **CSS: rewrite `.combobox-list` for `position:fixed` and improved appearance**
+
+  **Find:**
+
+  ```css
+  .combobox-list {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 1050;
+    background: #fff;
+    border: 1px solid var(--border, #e2e8f0);
+    border-radius: 6px;
+    max-height: 220px;
+    overflow-y: auto;
+    margin: 2px 0 0;
+    padding: 0;
+    list-style: none;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+  }
+  ```
+
+  **Replace with:**
+
+  ```css
+  .combobox-list {
+    position: fixed;
+    z-index: 2000;
+    background: #fff;
+    border: 1px solid var(--border, #e2e8f0);
+    border-radius: 8px;
+    max-height: 210px;
+    overflow-y: auto;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    box-shadow: 0 10px 25px rgba(15,23,42,.15);
+  }
+  ```
+
+  (Note: `top`, `left`, `right`, and `width` are removed here because they are now set entirely by `posicionarLista()` in JS.)
+
+  Files: `static/admin.css`  
+  Verify: The dropdown never clips behind `overflow:hidden` containers and shows no visual regression on the client combobox.
+
+---
+
+- [ ] 8. **CSS: update `.combobox-list li` for flex layout and compact padding**
+
+  **Find:**
+
+  ```css
+  .combobox-list li {
+    padding: 0.5rem 0.75rem;
+    cursor: pointer;
+    font-size: 0.85rem;
+    border-bottom: 1px solid var(--border, #f1f5f9);
+    line-height: 1.4;
+  }
+  ```
+
+  **Replace with:**
+
+  ```css
+  .combobox-list li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0.45rem 0.75rem;
+    cursor: pointer;
+    font-size: 0.85rem;
+    border-bottom: 1px solid var(--border, #f1f5f9);
+    line-height: 1.4;
+  }
+  ```
+
+  Files: `static/admin.css`  
+  Verify: Each dropdown item shows `#id`, name, and stock side by side on one line.
+
+---
+
+- [ ] 9. **CSS: add `.combobox-label` rule and update `.combobox-sub` to push to the right**
+
+  After the existing `.combobox-list li .combobox-sub` rule, add a new rule for `.combobox-label` and update `.combobox-sub`.
+
+  **Find:**
+
+  ```css
+  .combobox-list li .combobox-sub {
+    font-size: 0.75rem;
+    color: var(--muted, #94a3b8);
+    margin-left: 4px;
+  }
+  ```
+
+  **Replace with:**
+
+  ```css
+  .combobox-list li .combobox-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .combobox-list li .combobox-sub {
+    font-size: 0.75rem;
+    color: var(--muted, #94a3b8);
+    margin-left: auto;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  ```
+
+  Files: `static/admin.css`  
+  Verify: Stock label (`931 und` / `Sin stock`) appears right-aligned inside each product option, and long product names are truncated with `…` rather than wrapping.
+
+---
+
+## Dependency order summary
+
+Items 1–5 are all in `budgets.js` and are independent of the CSS changes (6–9). Items 6–9 are pure CSS and can be applied in any order relative to each other. Apply JS changes first so the new three-span HTML structure is in place before the CSS flex rules are tested together.
+
+## Quick smoke-test sequence
+
+1. `python -m flask run` (or however the dev server starts) and open the admin page.  
+2. Navigate to Presupuestos → click **+ Nuevo presupuesto**.  
+3. Click the **Cliente** field: dropdown appears floating, no "Cliente sin identificar" placeholder row, each option shows `#id  Name  doc·phone`.  
+4. Type a partial name → list filters live. Click an option → input shows `#1 · Juan Prueba`, hidden field has the ID, × button appears.  
+5. Click × → input empties, hidden field is `""`.  
+6. Click **+ Agregar línea**, click the **Producto** combobox: dropdown floats above subsequent rows without displacing them. Each option shows `#id  ProductName  931 und`.  
+7. Close the modal via **Volver** → inspect `document.body` in DevTools, no stray `<ul class="combobox-list">` present.
