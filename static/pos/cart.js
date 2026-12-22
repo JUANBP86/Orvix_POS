@@ -36,10 +36,12 @@ function recalcularPreciosCarrito() {
 function agregarAlCarrito(prod) {
     const existente = carrito.find(i => i.producto_id === prod.id);
 
+    const stockVenta = stockVentaProducto(prod);
     if (existente) {
         const nuevaCantidad = existente.cantidad + 1;
-        if (nuevaCantidad > prod.stock_actual) {
-            toast(`Stock máximo: ${prod.stock_actual} uds`, "error");
+        existente.stock_actual = stockVenta;
+        if (nuevaCantidad > stockVenta) {
+            toast(`Stock máximo en ${bodegaVentaNombre(prod)}: ${stockVenta} uds`, "error");
             return;
         }
         existente.cantidad = nuevaCantidad;
@@ -55,7 +57,7 @@ function agregarAlCarrito(prod) {
             precio_detal:           parseFloat(prod.precio_detal),
             precio_mayoreo:         parseFloat(prod.precio_mayoreo),
             cantidad_minima_mayoreo: prod.cantidad_minima_mayoreo,
-            stock_actual:           prod.stock_actual,
+            stock_actual:           stockVenta,   // stock vendible (bodega principal)
             precio_aplicado:        precio,
             cantidad:               1,
             subtotal:               precio,

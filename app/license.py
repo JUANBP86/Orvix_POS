@@ -93,12 +93,15 @@ def verify_license() -> None:
         print("  (en la misma carpeta que el programa)")
         print()
         print("=" * 60)
-        input("  Presione Enter para cerrar...")
+        _esperar_enter()
         sys.exit(1)
 
     try:
-        content = open(license_path, "r").read().strip()
-        licensed_mac, token = content.split(":", 1)
+        with open(license_path, "r") as archivo:
+            content = archivo.read().strip()
+        # Formato "AA:BB:CC:DD:EE:FF:<token>": la MAC lleva ':' así que se
+        # separa por el ÚLTIMO ':' (con split(':', 1) ninguna licencia validaba).
+        licensed_mac, token = content.rsplit(":", 1)
     except Exception:
         _licencia_invalida(mac, license_path)
         return
@@ -132,5 +135,13 @@ def _licencia_invalida(mac: str, path: str) -> None:
     print("  Para re-activar, comuníquese con el proveedor.")
     print()
     print("=" * 60)
-    input("  Presione Enter para cerrar...")
+    _esperar_enter()
     sys.exit(1)
+
+
+def _esperar_enter() -> None:
+    """Pausa para que el usuario lea el mensaje; no falla si no hay consola."""
+    try:
+        input("  Presione Enter para cerrar...")
+    except EOFError:
+        pass

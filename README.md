@@ -132,7 +132,7 @@ Authorization: Bearer <token>
 | GET    | /api/pos/presupuestos/\<id\> | Detalle de presupuesto |
 | PUT    | /api/pos/presupuestos/\<id\> | Editar presupuesto en borrador |
 | PATCH  | /api/pos/presupuestos/\<id\>/estado | Aprobar, rechazar o anular (administrador) |
-| POST   | /api/pos/presupuestos/\<id\>/convertir | Convertir presupuesto aprobado a venta (administrador) |
+| POST   | /api/pos/presupuestos/\<id\>/convertir | Convertir presupuesto aprobado a venta de contado o a crédito (administrador) |
 | GET    | /api/pos/cierre-caja/resumen | Previsualizar el cierre del usuario autenticado |
 | POST   | /api/pos/cierre-caja        | Registrar cierre de caja     |
 | GET    | /api/pos/cajeros            | Listar cajeros               |

@@ -194,14 +194,21 @@ def producto_por_barcode(codigo: str):
     """
     db = get_db()
     with db.cursor() as cur:
+        # La venta descuenta siempre de la bodega principal: ese es el stock
+        # disponible para el POS (stock_venta), no la suma de todas las bodegas.
         cur.execute(
             """SELECT p.id, p.codigo_barras, p.referencia, p.nombre,
                       COALESCE(c.nombre, '') AS categoria,
                       p.precio_detal, p.precio_mayoreo,
                       p.cantidad_minima_mayoreo,
-                      p.stock_actual, p.unidad
+                      p.stock_actual, p.unidad,
+                      COALESCE(ib.stock, 0) AS stock_venta,
+                      b.nombre AS bodega_venta
                FROM   productos p
                LEFT JOIN categorias c ON c.id = p.categoria_id
+               LEFT JOIN bodegas b ON b.principal = TRUE
+               LEFT JOIN inventario_bodegas ib
+                      ON ib.producto_id = p.id AND ib.bodega_id = b.id
                WHERE  p.codigo_barras = %s AND p.activo = TRUE""",
             (codigo,),
         )
@@ -210,8 +217,12 @@ def producto_por_barcode(codigo: str):
     if not prod:
         return jsonify({"error": "Producto no encontrado"}), 404
 
-    if prod["stock_actual"] <= 0:
-        return jsonify({"error": "Sin stock disponible", "producto": dict(prod)}), 409
+    if prod["stock_venta"] <= 0:
+        bodega = prod["bodega_venta"] or "la bodega principal"
+        return jsonify({
+            "error": f"Sin stock disponible en {bodega}",
+            "producto": dict(prod),
+        }), 409
 
     return jsonify(dict(prod))
 
@@ -294,6 +305,7 @@ def listar_productos():
                 """SELECT ib.producto_id,
                           ib.bodega_id,
                           b.nombre AS bodega_nombre,
+                          b.principal,
                           ib.stock
                    FROM   inventario_bodegas ib
                    JOIN   bodegas b ON b.id = ib.bodega_id
@@ -308,12 +320,15 @@ def listar_productos():
             bodegas_map.setdefault(br["producto_id"], []).append({
                 "bodega_id": br["bodega_id"],
                 "bodega_nombre": br["bodega_nombre"],
+                "principal": br["principal"],
                 "stock": br["stock"],
             })
 
         for p in productos:
             p["bodegas"] = bodegas_map.get(p["id"], [])
             p["stock_total"] = sum(x["stock"] for x in p["bodegas"])
+            # Stock que el POS puede vender (la venta descuenta de la principal)
+            p["stock_venta"] = sum(x["stock"] for x in p["bodegas"] if x["principal"])
 
     return jsonify(productos)
 
@@ -491,6 +506,49 @@ def _normalizar_fila_cliente(fila: dict, numero_fila: int) -> dict:
     }
 
 
+def _registrar_movimiento_importacion(cur, producto_id, bodega_id, anterior, nuevo, archivo):
+    """Deja trazabilidad del stock que una importación registra en una bodega."""
+    diferencia = int(nuevo) - int(anterior)
+    if diferencia == 0:
+        return
+    tipo = "entrada" if anterior == 0 else "ajuste"
+    origen, destino = None, bodega_id
+    cur.execute(
+        """INSERT INTO movimientos_inventario
+           (tipo, bodega_origen_id, bodega_destino_id, usuario_id, producto_id,
+            cantidad, referencia, notas)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            tipo, origen, destino, request.user_id, producto_id, abs(diferencia),
+            "Importación de productos",
+            f"Archivo {archivo}: stock {anterior} → {nuevo}"[:500],
+        ),
+    )
+
+
+def _bodega_importacion(cur):
+    """Bodega donde la importación registra el stock: la elegida o la principal."""
+    bodega_id = (request.form.get("bodega_id") or "").strip()
+    if bodega_id:
+        try:
+            bodega_id = int(bodega_id)
+        except ValueError:
+            raise ValueError("Bodega de importación inválida")
+        cur.execute(
+            "SELECT id, nombre, principal FROM bodegas WHERE id = %s AND activa = TRUE",
+            (bodega_id,),
+        )
+        bodega = cur.fetchone()
+        if not bodega:
+            raise ValueError("La bodega seleccionada no existe o está inactiva")
+        return bodega
+    cur.execute("SELECT id, nombre, principal FROM bodegas WHERE principal = TRUE")
+    bodega = cur.fetchone()
+    if not bodega:
+        raise ValueError("No existe la bodega Principal")
+    return bodega
+
+
 @pos_bp.route("/productos/importar/previsualizar", methods=["POST"])
 @login_required
 @admin_required
@@ -512,6 +570,10 @@ def previsualizar_importacion_productos():
     codigos_vistos = set()
     db = get_db()
     with db.cursor() as cur:
+        try:
+            bodega = _bodega_importacion(cur)
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
         for indice, fila in enumerate(filas, start=2):
             try:
                 fila_norm = {str(k).strip().lower(): v for k, v in fila.items() if k is not None}
@@ -543,6 +605,7 @@ def previsualizar_importacion_productos():
         "total_validas": len(validas),
         "total_errores": len(errores),
         "formato": "cliente" if cliente_fmt else "estandar",
+        "bodega": {"id": bodega["id"], "nombre": bodega["nombre"], "principal": bodega["principal"]},
     })
 
 
@@ -559,6 +622,7 @@ def importar_productos():
         return jsonify({"error": str(error)}), 400
 
     cliente_fmt = _es_formato_cliente(filas)
+    nombre_archivo = (archivo.filename or "archivo").replace("\\", "/").rsplit("/", 1)[-1][:120]
     db = get_db()
     insertados = 0
     actualizados = 0
@@ -566,10 +630,7 @@ def importar_productos():
     codigos_vistos = set()
     try:
         with db.cursor() as cur:
-            cur.execute("SELECT id FROM bodegas WHERE principal = TRUE")
-            bodega = cur.fetchone()
-            if not bodega:
-                raise ValueError("No existe la bodega Principal")
+            bodega = _bodega_importacion(cur)
             for indice, fila in enumerate(filas, start=2):
                 try:
                     fila_norm = {str(k).strip().lower(): v for k, v in fila.items() if k is not None}
@@ -608,6 +669,36 @@ def importar_productos():
                             insertados += 1
                         else:
                             actualizados += 1
+                        cantidad_informada = fila_norm.get("cantidad") not in (None, "", "N/A")
+                        if row["inserted"] or cantidad_informada:
+                            cur.execute(
+                                """SELECT stock FROM inventario_bodegas
+                                   WHERE producto_id=%s AND bodega_id=%s FOR UPDATE""",
+                                (row["id"], bodega["id"]),
+                            )
+                            previo = cur.fetchone()
+                            _registrar_movimiento_importacion(
+                                cur, row["id"], bodega["id"],
+                                int(previo["stock"]) if previo else 0,
+                                producto["stock_actual"], nombre_archivo,
+                            )
+                            cur.execute(
+                                """INSERT INTO inventario_bodegas(producto_id, bodega_id, stock)
+                                   VALUES (%s,%s,%s)
+                                   ON CONFLICT (producto_id, bodega_id)
+                                   DO UPDATE SET stock=EXCLUDED.stock, actualizado_en=NOW()""",
+                                (row["id"], bodega["id"], producto["stock_actual"]),
+                            )
+                            cur.execute(
+                                """UPDATE productos
+                                   SET stock_actual = (
+                                       SELECT COALESCE(SUM(stock),0)
+                                       FROM inventario_bodegas
+                                       WHERE producto_id=%s
+                                   ), actualizado_en=NOW()
+                                   WHERE id=%s""",
+                                (row["id"], row["id"]),
+                            )
                     else:
                         producto = _normalizar_fila_producto(fila_norm, indice)
                         if producto["codigo_barras"] in codigos_vistos:
@@ -640,6 +731,10 @@ def importar_productos():
                                DO UPDATE SET stock = EXCLUDED.stock, actualizado_en = NOW()""",
                             (producto_id, bodega["id"], producto["stock_inicial"]),
                         )
+                        _registrar_movimiento_importacion(
+                            cur, producto_id, bodega["id"], 0,
+                            producto["stock_inicial"], nombre_archivo,
+                        )
                         insertados += 1
                 except ValueError as error:
                     errores.append({"fila": indice, "error": str(error)})
@@ -648,7 +743,11 @@ def importar_productos():
         db.rollback()
         return jsonify({"error": str(error)}), 400
     return jsonify({
-        "message": f"{insertados} producto(s) importado(s), {actualizados} actualizado(s)",
+        "message": (
+            f"{insertados} producto(s) importado(s), {actualizados} actualizado(s) "
+            f"· stock registrado en {bodega['nombre']}"
+        ),
+        "bodega": {"id": bodega["id"], "nombre": bodega["nombre"], "principal": bodega["principal"]},
         "insertados": insertados,
         "importados": insertados,
         "actualizados": actualizados,

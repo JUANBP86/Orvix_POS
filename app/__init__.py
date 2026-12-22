@@ -13,6 +13,17 @@ def create_app():
 
     app.config.from_object("app.config.Config")
 
+    from .version import APP_VERSION, is_frozen
+
+    @app.context_processor
+    def _inyectar_version():
+        # Se usa en ?v=... de los <script>/<link> para que el navegador no use JS viejo.
+        return {"app_version": APP_VERSION}
+
+    @app.get("/api/pos/version")
+    def _version():
+        return {"version": APP_VERSION, "ejecutable": is_frozen()}
+
     CORS(app)
     init_db(app)
 

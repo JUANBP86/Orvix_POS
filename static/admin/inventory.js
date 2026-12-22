@@ -73,9 +73,9 @@ async function renderInventario(q = "", catFiltro = "", soloActivos = true) {
             <table id="invTabla">
               <thead><tr>
                 <th>Código</th><th>Nombre</th><th>Categoría</th>
-                <th>Bodega</th>
+                <th title="Stock por bodega; en azul la bodega de venta del POS">Stock por bodega</th>
                 <th>P. Detal</th><th>P. Mayoreo</th><th>Mín. May.</th>
-                <th>Costo (COP)</th><th>Stock</th><th>Estado</th><th>Acciones</th>
+                <th>Costo (CNY)</th><th>Stock total</th><th>Estado</th><th>Acciones</th>
               </tr></thead>
               <tbody id="invTbody">
                 ${_renderFilasProductos(_productos)}
@@ -106,18 +106,19 @@ function _renderFilasProductos(lista) {
     return lista.map(p => {
         const bodegas    = p.bodegas || [];
         const conStock   = bodegas.filter(b => b.stock > 0);
+        // Desglose por bodega; la principal es de donde descuenta el POS.
         const bodegaLabel = conStock.length === 0
-            ? '—'
-            : conStock.length === 1
-                ? esc(conStock[0].bodega_nombre)
-                : 'Múltiples';
+            ? '<span class="badge badge-gray">—</span>'
+            : conStock.map(b =>
+                `<span class="badge ${b.principal ? 'badge-blue' : 'badge-gray'}" title="${b.principal ? 'Bodega de venta del POS' : 'No disponible para venta en el POS'}">${esc(b.bodega_nombre)}: ${Number(b.stock)}</span>`
+              ).join(" ");
         return `
         <tr class="${p.stock_actual <= p.stock_minimo && p.activo ? 'low-stock' : ''}">
           <td style="font-family:monospace;font-size:.75rem;color:var(--muted);">${p.codigo_barras}</td>
           <td><strong>${p.nombre}</strong>
               ${p.referencia ? `<div style="font-size:.65rem;color:var(--muted);">${p.referencia}</div>` : ''}</td>
           <td><span class="badge badge-gray">${p.categoria || '—'}</span></td>
-          <td><span class="badge badge-gray">${bodegaLabel}</span></td>
+          <td style="white-space:normal;">${bodegaLabel}</td>
           <td style="font-weight:700;color:var(--success);">$${fmt(p.precio_detal)}</td>
           <td style="color:var(--warning);">$${fmt(p.precio_mayoreo)}</td>
           <td style="color:var(--muted);">×${p.cantidad_minima_mayoreo}</td>
@@ -434,6 +435,12 @@ function abrirImportacionProductos() {
     document.getElementById("productosImportacionResumen").textContent = "";
     document.getElementById("productosImportacionErrores").innerHTML = "";
     document.getElementById("btnConfirmarImportacionProductos").disabled = true;
+    const selectBodega = document.getElementById("productosBodegaImportar");
+    if (selectBodega) {
+        selectBodega.innerHTML = _bodegas.map(b =>
+            `<option value="${Number(b.id)}" ${b.principal ? "selected" : ""}>${esc(b.nombre)}${b.principal ? " · Principal (venta POS)" : ""}</option>`
+        ).join("") || `<option value="">Principal</option>`;
+    }
     document.getElementById("modalImportarProductosOverlay").classList.remove("hidden");
 }
 
@@ -449,6 +456,8 @@ async function previsualizarImportacionProductos() {
     }
     const form = new FormData();
     form.append("archivo", archivo);
+    const bodegaImportar = document.getElementById("productosBodegaImportar")?.value;
+    if (bodegaImportar) form.append("bodega_id", bodegaImportar);
     const resumen = document.getElementById("productosImportacionResumen");
     const errores = document.getElementById("productosImportacionErrores");
     resumen.textContent = "Validando archivo…";
@@ -461,7 +470,10 @@ async function previsualizarImportacionProductos() {
         });
         const data = await r.json();
         if (!r.ok) throw new Error(data.error || "No se pudo validar el archivo");
-        resumen.textContent = `${data.total_validas} fila(s) válidas · ${data.total_errores} error(es)`;
+        const destino = data.bodega
+            ? ` · el stock se registrará en ${data.bodega.nombre}${data.bodega.principal ? " (bodega de venta del POS)" : " (no disponible para venta en el POS hasta trasladarlo a la Principal)"}`
+            : "";
+        resumen.textContent = `${data.total_validas} fila(s) válidas · ${data.total_errores} error(es)${destino}`;
         errores.innerHTML = data.errores.length
             ? `<div style="display:grid;gap:5px;">${data.errores.map(e =>
                 `<div style="padding:6px;border:1px solid #fecaca;border-radius:6px;color:#b91c1c;">${esc(e.error)}</div>`
@@ -479,6 +491,8 @@ async function confirmarImportacionProductos() {
     if (!archivo) return;
     const form = new FormData();
     form.append("archivo", archivo);
+    const bodegaImportar = document.getElementById("productosBodegaImportar")?.value;
+    if (bodegaImportar) form.append("bodega_id", bodegaImportar);
     const resumen = document.getElementById("productosImportacionResumen");
     const btn = document.getElementById("btnConfirmarImportacionProductos");
     btn.disabled = true;
@@ -493,7 +507,8 @@ async function confirmarImportacionProductos() {
         if (!r.ok) throw new Error(data.error || "No se pudo importar");
         const importados   = data.importados  ?? data.insertados ?? 0;
         const actualizados = data.actualizados ?? 0;
-        resumen.textContent = `${importados} producto(s) nuevos · ${actualizados} actualizado(s) · ${data.errores.length} omitido(s)`;
+        resumen.textContent = `${importados} producto(s) nuevos · ${actualizados} actualizado(s) · ${data.errores.length} omitido(s)` +
+            (data.bodega ? ` · stock registrado en ${data.bodega.nombre}` : "");
         document.getElementById("productosImportacionErrores").innerHTML = data.errores.length
             ? data.errores.map(e =>
                 `<div style="margin-top:5px;padding:6px;border:1px solid #fecaca;border-radius:6px;color:#b91c1c;">${esc(e.error)}</div>`

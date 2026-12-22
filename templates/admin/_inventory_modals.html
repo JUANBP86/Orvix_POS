@@ -44,8 +44,13 @@
     <div style="display:grid;gap:10px;">
       <p style="font-size:.78rem;color:var(--muted);margin:0;">
         Acepta dos formatos: <strong>Formato estándar del sistema</strong> (CSV/XLSX con columnas: codigo_barras, nombre, etc.) o <strong>Formato de tienda</strong> (XLSX con columnas: TIPO, REFERENCIA, PRECIO FINAL, DETAL, PRECIO FABRICA, CANTIDAD). El sistema detecta el formato automáticamente.<br>
-        En el formato de tienda, los productos existentes se <strong>actualizan</strong> (precios, costo y stock); los nuevos se insertan.
+        En el formato de tienda, los productos existentes se <strong>actualizan</strong> (precios, costo y stock en la bodega seleccionada); los nuevos se insertan.
       </p>
+      <label class="form-group">
+        <span class="form-label">Bodega donde se registra el stock importado</span>
+        <select id="productosBodegaImportar" class="inp"></select>
+        <span style="font-size:.72rem;color:var(--muted);">El POS solo vende el stock de la bodega Principal. Si importas a otra bodega, traslada después las unidades a la Principal para poder venderlas.</span>
+      </label>
       <label class="form-group">
         <span class="form-label">Archivo CSV o XLSX</span>
         <input id="productosArchivoImportar" class="inp" type="file" accept=".csv,.xlsx">

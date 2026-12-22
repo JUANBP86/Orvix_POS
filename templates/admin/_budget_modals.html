@@ -84,17 +84,62 @@
       <button class="btn-close" type="button" aria-label="Cerrar conversión" onclick="cerrarConvertirPresupuesto()">✕</button>
     </div>
     <input type="hidden" id="presupuestoConvertirId">
+    <input type="hidden" id="presupuestoConvertirClienteId">
     <div id="presupuestoConvertirResumen" style="font-size:.78rem;color:var(--muted);margin-bottom:10px;"></div>
     <div class="form-group">
-      <label class="form-label" for="presupuestoMetodo">Método de pago</label>
+      <label class="form-label" for="presupuestoTipoPago">Tipo de pago</label>
+      <select id="presupuestoTipoPago" class="inp" onchange="cambiarTipoPagoConversionPresupuesto()">
+        <option value="contado">Contado</option>
+        <option value="credito">A crédito</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="presupuestoMetodo">Método de pago / abono</label>
       <select id="presupuestoMetodo" class="inp">
         <option value="efectivo">Efectivo</option>
         <option value="transferencia">Transferencia</option>
       </select>
     </div>
-    <div class="form-group">
+    <div id="presupuestoContadoSection" class="form-group">
       <label class="form-label" for="presupuestoRecibido">Monto recibido</label>
       <input id="presupuestoRecibido" class="inp" type="number" min="0" step="0.01">
+    </div>
+    <div id="presupuestoCreditoSection" class="hidden">
+      <fieldset id="presupuestoClienteOpciones" class="hidden" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin:0 0 8px;font-size:.78rem;">
+        <legend class="form-label" style="padding:0 4px;">Cliente del crédito</legend>
+        <label style="display:flex;gap:6px;align-items:center;margin-bottom:4px;">
+          <input type="radio" name="presupuestoClienteModo" value="presupuesto" checked onchange="cambiarClienteConversionPresupuesto()">
+          <span id="presupuestoClienteExistente"></span>
+        </label>
+        <label style="display:flex;gap:6px;align-items:center;">
+          <input type="radio" name="presupuestoClienteModo" value="otro" onchange="cambiarClienteConversionPresupuesto()">
+          Ingresar otro cliente
+        </label>
+      </fieldset>
+      <div id="presupuestoClienteNuevo">
+        <div class="form-group">
+          <label class="form-label" for="presupuestoCreditoNumeroCliente">Número de cliente (opcional)</label>
+          <input id="presupuestoCreditoNumeroCliente" class="inp" type="number" min="1" step="1">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="presupuestoCreditoNombre">Nombre del cliente</label>
+          <input id="presupuestoCreditoNombre" class="inp" maxlength="150">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="presupuestoCreditoTelefono">Teléfono</label>
+          <input id="presupuestoCreditoTelefono" class="inp" type="tel" maxlength="30">
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="presupuestoAbonoInicial">Abono inicial</label>
+        <input id="presupuestoAbonoInicial" class="inp" type="number" min="0" step="0.01" value="0" oninput="actualizarCuotasConversionPresupuesto()">
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:10px 0 6px;">
+        <strong style="font-size:.8rem;">Cuotas</strong>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="agregarCuotaConversionPresupuesto()">+ Agregar cuota</button>
+      </div>
+      <div id="presupuestoCuotasConversion" style="display:flex;flex-direction:column;gap:6px;"></div>
+      <div id="presupuestoCuotasConversionAviso" role="status" style="font-size:.72rem;color:var(--muted);margin:6px 0;"></div>
     </div>
     <div class="form-row" style="margin-top:12px;">
       <button class="btn btn-ghost" type="button" onclick="cerrarConvertirPresupuesto()">Cancelar</button>

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Backoffice &#8212; ORVIX</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}?v={{ app_version }}">
 </head>
 <body>
 {% include "admin/_login.html" %}
@@ -20,14 +20,14 @@
 {% include "admin/_cartera_drawer.html" %}
 {% include "admin/_cartera_payment_modal.html" %}
 {% include "admin/_toast.html" %}
-<script src="{{ url_for('static', filename='admin/core.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='admin/dashboard-reports.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='admin/inventory.js') }}?v=modules-2"></script>
-<script src="{{ url_for('static', filename='admin/sales.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='admin/budgets.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='admin/cartera.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='admin/clients.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='admin/users-cash.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='admin/shared.js') }}?v=modules-2"></script>
+<script src="{{ url_for('static', filename='admin/core.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='admin/dashboard-reports.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='admin/inventory.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='admin/sales.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='admin/budgets.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='admin/cartera.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='admin/clients.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='admin/users-cash.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='admin/shared.js') }}?v={{ app_version }}"></script>
 </body>
 </html>

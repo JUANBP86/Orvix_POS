@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>POS - ORVIX</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='pos.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pos.css') }}?v={{ app_version }}">
 </head>
 <body>
 {% include "pos/_scanner.html" %}
@@ -16,13 +16,13 @@
 {% include "pos/_summary_modal.html" %}
 {% include "pos/_register_close_modal.html" %}
 {% include "pos/_toast.html" %}
-<script src="{{ url_for('static', filename='pos/core.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='pos/catalog.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='pos/cart.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='pos/checkout.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='pos/receipts.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='pos/budgets.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='pos/register.js') }}?v=modules-1"></script>
-<script src="{{ url_for('static', filename='pos/keyboard-utils.js') }}?v=modules-1"></script>
+<script src="{{ url_for('static', filename='pos/core.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='pos/catalog.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='pos/cart.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='pos/checkout.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='pos/receipts.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='pos/budgets.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='pos/register.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='pos/keyboard-utils.js') }}?v={{ app_version }}"></script>
 </body>
 </html>

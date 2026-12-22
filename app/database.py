@@ -80,10 +80,10 @@ def ensure_database_exists(db_url: str):
             with psycopg.connect(server_url) as conn:
                 conn.autocommit = True
                 conn.execute(f"CREATE DATABASE {db_name}")
-                click.echo(f"✅ Base de datos '{db_name}' creada.")
+                click.echo(f"[OK] Base de datos '{db_name}' creada.")
                 return True
         except Exception as e:
-            click.echo(f"❌ Error creando BD: {e}")
+            click.echo(f"[ERROR] Error creando BD: {e}")
             return False
 
 
@@ -105,7 +105,7 @@ def init_db(app):
         """Crea tablas e inserta datos semilla."""
         _create_tables(app)
         _seed(app)
-        click.echo("✅ Base de datos PostgreSQL inicializada.")
+        click.echo("[OK] Base de datos PostgreSQL inicializada.")
 
 
 def _create_tables(app):
@@ -115,9 +115,37 @@ def _create_tables(app):
         try:
             conn.execute(_DDL)
             _migrar_abonos_cartera(conn)
+            _conciliar_stock_productos(conn)
             conn.commit()
         finally:
             _pool.putconn(conn)
+
+
+def _conciliar_stock_productos(conn):
+    """productos.stock_actual es la suma de inventario_bodegas (fuente de verdad).
+
+    Corrige de forma idempotente los productos cuyo total quedó desalineado,
+    por ejemplo por importaciones anteriores que solo tocaban stock_actual.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """UPDATE productos p
+                  SET stock_actual = t.total, actualizado_en = NOW()
+                 FROM (
+                     SELECT p2.id, COALESCE(SUM(ib.stock), 0) AS total
+                       FROM productos p2
+                       LEFT JOIN inventario_bodegas ib ON ib.producto_id = p2.id
+                      GROUP BY p2.id
+                 ) t
+                WHERE t.id = p.id AND p.stock_actual <> t.total
+            RETURNING p.id, p.codigo_barras"""
+        )
+        corregidos = cur.fetchall()
+    if corregidos:
+        click.echo(
+            f"Stock total conciliado con las bodegas en {len(corregidos)} producto(s): "
+            + ", ".join(str(r["codigo_barras"]) for r in corregidos[:20])
+        )
 
 
 def _migrar_abonos_cartera(conn):
@@ -206,8 +234,8 @@ def _seed(app):
                 admin_pin = os.environ.get("ADMIN_PIN", "").strip()
                 if not admin_pin:
                     admin_pin = str(random.randint(10000000, 99999999))
-                    click.echo("⚠️  ADMIN_PIN no configurado — PIN generado automáticamente: " + admin_pin)
-                    click.echo("⚠️  Guárdalo ahora. No se volverá a mostrar.")
+                    click.echo("[AVISO] ADMIN_PIN no configurado - PIN generado automáticamente: " + admin_pin)
+                    click.echo("[AVISO] Guárdalo ahora. No se volverá a mostrar.")
 
                 # Usuarios
                 # Admin uses SHA-256 for initial seed; it will be transparently upgraded
@@ -367,11 +395,15 @@ CREATE TABLE IF NOT EXISTS inventario_bodegas (
 CREATE INDEX IF NOT EXISTS idx_inventario_bodegas_bodega
     ON inventario_bodegas(bodega_id);
 
+-- Migración legacy: productos con stock pero SIN ninguna fila por bodega se
+-- asignan a la Principal. Si el producto ya tiene stock en otra bodega no se
+-- toca (antes se duplicaba ese stock en la Principal en cada arranque).
 INSERT INTO inventario_bodegas(producto_id, bodega_id, stock)
 SELECT p.id, b.id, p.stock_actual
 FROM productos p
 CROSS JOIN bodegas b
 WHERE b.principal=TRUE AND p.stock_actual>0
+  AND NOT EXISTS (SELECT 1 FROM inventario_bodegas ib WHERE ib.producto_id = p.id)
 ON CONFLICT (producto_id, bodega_id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS movimientos_inventario (

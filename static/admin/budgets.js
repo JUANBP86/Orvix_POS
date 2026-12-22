@@ -67,7 +67,7 @@ function pintarPresupuestos(data) {
               <button class="btn btn-ghost btn-sm" type="button" onclick="abrirDetallePresupuesto(${Number(p.id)})">Ver</button>
               ${puedeEditar ? `<button class="btn btn-ghost btn-sm" type="button" onclick="abrirModalPresupuesto(${Number(p.id)})">Editar</button>` : ""}
               ${puedeAprobar ? `<button class="btn btn-primary btn-sm" type="button" onclick="cambiarEstadoPresupuesto(${Number(p.id)},'aprobado')">Aprobar</button>` : ""}
-              ${puedeConvertir ? `<button class="btn btn-primary btn-sm" type="button" onclick="abrirConvertirPresupuesto(${Number(p.id)},${Number(p.total)})">Convertir</button>` : ""}
+              ${puedeConvertir ? `<button class="btn btn-primary btn-sm" type="button" onclick="abrirConvertirPresupuesto(${Number(p.id)},${Number(p.total)},${Number(p.cliente_id) || 0})">Convertir</button>` : ""}
               ${p.estado === "borrador" ? `<button class="btn btn-ghost btn-sm" type="button" onclick="cambiarEstadoPresupuesto(${Number(p.id)},'rechazado')">Rechazar</button>` : ""}
             </div>
           </td>
@@ -377,12 +377,93 @@ async function abrirDetallePresupuesto(id) {
     }
 }
 
-function abrirConvertirPresupuesto(id, total) {
+function abrirConvertirPresupuesto(id, total, clienteId = 0) {
     document.getElementById("presupuestoConvertirId").value = String(id);
+    document.getElementById("presupuestoConvertirClienteId").value = String(clienteId || "");
     document.getElementById("presupuestoConvertirResumen").textContent = `Total del presupuesto: $${fmt(total)}. Se verificará el inventario antes de generar la venta.`;
     document.getElementById("presupuestoRecibido").value = "";
+    document.getElementById("presupuestoTipoPago").value = "contado";
+    document.getElementById("presupuestoMetodo").value = "efectivo";
+    document.getElementById("presupuestoCreditoNumeroCliente").value = "";
+    document.getElementById("presupuestoCreditoNombre").value = "";
+    document.getElementById("presupuestoCreditoTelefono").value = "";
+    document.getElementById("presupuestoAbonoInicial").value = "0";
+    const cliente = _presupuestoClientes.find(item => Number(item.id) === Number(clienteId));
+    document.getElementById("presupuestoClienteOpciones").classList.toggle("hidden", !clienteId);
+    document.getElementById("presupuestoClienteExistente").textContent = clienteId
+        ? `Usar el cliente del presupuesto: #${clienteId} · ${cliente?.nombre || "cliente del presupuesto"}`
+        : "";
+    const modoPresupuesto = document.querySelector('input[name="presupuestoClienteModo"][value="presupuesto"]');
+    if (modoPresupuesto) modoPresupuesto.checked = true;
+    cambiarClienteConversionPresupuesto();
+    const cuotas = document.getElementById("presupuestoCuotasConversion");
+    cuotas.innerHTML = "";
+    cuotas.dataset.total = String(total);
+    document.getElementById("presupuestoCuotasConversionAviso").textContent = "";
+    cambiarTipoPagoConversionPresupuesto();
     document.getElementById("modalConvertirPresupuestoOverlay").classList.remove("hidden");
-    document.getElementById("presupuestoMetodo").focus();
+    document.getElementById("presupuestoTipoPago").focus();
+}
+
+function usaClientePresupuestoEnConversion() {
+    const clienteId = document.getElementById("presupuestoConvertirClienteId").value;
+    const modo = document.querySelector('input[name="presupuestoClienteModo"]:checked')?.value;
+    return Boolean(clienteId) && modo !== "otro";
+}
+
+function cambiarClienteConversionPresupuesto() {
+    document.getElementById("presupuestoClienteNuevo")
+        .classList.toggle("hidden", usaClientePresupuestoEnConversion());
+}
+
+function cambiarTipoPagoConversionPresupuesto() {
+    const credito = document.getElementById("presupuestoTipoPago").value === "credito";
+    document.getElementById("presupuestoContadoSection").classList.toggle("hidden", credito);
+    document.getElementById("presupuestoCreditoSection").classList.toggle("hidden", !credito);
+    if (credito && !document.getElementById("presupuestoCuotasConversion").children.length) {
+        agregarCuotaConversionPresupuesto();
+    }
+}
+
+function fechaCuotaConversionPresupuesto(dias) {
+    const fecha = new Date();
+    fecha.setDate(fecha.getDate() + dias);
+    return `${fecha.getFullYear()}-${String(fecha.getMonth() + 1).padStart(2, "0")}-${String(fecha.getDate()).padStart(2, "0")}`;
+}
+
+function agregarCuotaConversionPresupuesto() {
+    const contenedor = document.getElementById("presupuestoCuotasConversion");
+    const numero = contenedor.children.length + 1;
+    const linea = document.createElement("div");
+    linea.style.cssText = "display:grid;grid-template-columns:1fr 1fr auto;gap:6px;";
+    linea.innerHTML = `
+      <input class="inp presupuesto-conversion-cuota-monto" type="number" min="0.01" step="0.01"
+             placeholder="Monto cuota ${numero}" data-auto="${numero === 1 ? "true" : "false"}"
+             oninput="this.dataset.auto='false';actualizarCuotasConversionPresupuesto()">
+      <input class="inp presupuesto-conversion-cuota-fecha" type="date" value="${fechaCuotaConversionPresupuesto(30 * numero)}">
+      <button class="btn btn-ghost btn-sm" type="button" aria-label="Quitar cuota"
+              onclick="this.parentElement.remove();actualizarCuotasConversionPresupuesto()">✕</button>`;
+    contenedor.appendChild(linea);
+    actualizarCuotasConversionPresupuesto();
+}
+
+function actualizarCuotasConversionPresupuesto() {
+    const contenedor = document.getElementById("presupuestoCuotasConversion");
+    if (!contenedor) return;
+    const total = Number(contenedor.dataset.total || 0);
+    const abono = Math.max(0, Number(document.getElementById("presupuestoAbonoInicial").value || 0));
+    const saldo = Math.max(0, total - abono);
+    const montos = [...contenedor.querySelectorAll(".presupuesto-conversion-cuota-monto")];
+    const montoAutomatico = montos.find(input => input.dataset.auto === "true");
+    if (montoAutomatico) {
+        const otrasCuotas = montos
+            .filter(input => input !== montoAutomatico)
+            .reduce((suma, input) => suma + (Number(input.value) || 0), 0);
+        montoAutomatico.value = Math.max(0, saldo - otrasCuotas).toFixed(2);
+    }
+    const asignado = montos.reduce((suma, input) => suma + (Number(input.value) || 0), 0);
+    document.getElementById("presupuestoCuotasConversionAviso").textContent =
+        `Saldo pendiente: $${fmtMoney(saldo)} · Asignado a cuotas: $${fmtMoney(asignado)}`;
 }
 
 function cerrarConvertirPresupuesto() {
@@ -391,15 +472,41 @@ function cerrarConvertirPresupuesto() {
 
 async function confirmarConversionPresupuesto() {
     const id = Number(document.getElementById("presupuestoConvertirId").value);
+    const tipoPago = document.getElementById("presupuestoTipoPago").value;
     const metodo = document.getElementById("presupuestoMetodo").value;
     const recibido = Number(document.getElementById("presupuestoRecibido").value || 0);
+    const body = {
+        tipo_pago: tipoPago,
+        metodo_pago: metodo,
+        monto_recibido: recibido,
+    };
+    if (tipoPago === "credito") {
+        body.abono_inicial = Number(document.getElementById("presupuestoAbonoInicial").value || 0);
+        body.usar_cliente_presupuesto = usaClientePresupuestoEnConversion();
+        if (!body.usar_cliente_presupuesto) {
+            body.cliente = {
+                numero_cliente: document.getElementById("presupuestoCreditoNumeroCliente").value || null,
+                nombre: document.getElementById("presupuestoCreditoNombre").value.trim(),
+                telefono: document.getElementById("presupuestoCreditoTelefono").value.trim(),
+            };
+            if (!body.cliente.nombre || !body.cliente.telefono) {
+                toast("Ingresa el nombre y teléfono del cliente para el crédito", "error");
+                return;
+            }
+        }
+        body.cuotas = [...document.querySelectorAll("#presupuestoCuotasConversion > div")].map(linea => ({
+            monto: Number(linea.querySelector(".presupuesto-conversion-cuota-monto").value || 0),
+            fecha_vencimiento: linea.querySelector(".presupuesto-conversion-cuota-fecha").value,
+        }));
+    }
     try {
-        const data = await api("POST", `/presupuestos/${id}/convertir`, {
-            metodo_pago: metodo,
-            monto_recibido: recibido,
-        });
+        const data = await api("POST", `/presupuestos/${id}/convertir`, body);
         cerrarConvertirPresupuesto();
-        toast(`Presupuesto convertido a venta #${data.venta_id}`, "success");
+        const saldo = Number(data.saldo_pendiente || 0);
+        toast(
+            `Presupuesto convertido a venta #${data.venta_id}${tipoPago === "credito" ? ` · Saldo: $${fmtMoney(saldo)}` : ""}`,
+            "success",
+        );
         await renderPresupuestos();
     } catch (e) {
         toast(e.message, "error");

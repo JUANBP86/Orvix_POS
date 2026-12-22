@@ -5,7 +5,7 @@
 
 import sys
 from pathlib import Path
-from PyInstaller.utils.hooks import copy_metadata
+from PyInstaller.utils.hooks import collect_all, copy_metadata
 
 block_cipher = None
 
@@ -22,16 +22,20 @@ for pkg in ['werkzeug', 'flask', 'flask_cors', 'click', 'itsdangerous',
     except Exception:
         pass  # paquete no instalado, se ignora
 
+# bcrypt es una extensión compilada (Rust/PyO3): se recoge entera para que el
+# ejecutable no falle con "ModuleNotFoundError: No module named 'bcrypt'".
+bcrypt_datas, bcrypt_binaries, bcrypt_hidden = collect_all('bcrypt')
+
 a = Analysis(
     [str(ROOT / 'main.py')],
     pathex=[str(ROOT)],
-    binaries=[],
-    datas=package_metadata + [
+    binaries=bcrypt_binaries,
+    datas=package_metadata + bcrypt_datas + [
         # Templates y archivos estáticos (Flask los necesita en tiempo de ejecución)
         (str(ROOT / 'templates'), 'templates'),
         (str(ROOT / 'static'),    'static'),
-        # Archivo de variables de entorno (se puede omitir si se gestiona por separado)
-        (str(ROOT / '.env'),      '.'),
+        # El .env NO se empaqueta: contiene secretos y se lee desde la carpeta
+        # del ejecutable (ver app/config.py). Copiarlo junto a POS_Macromed.exe.
     ],
     hiddenimports=[
         # Flask y extensiones
@@ -44,8 +48,9 @@ a = Analysis(
         'psycopg._typeinfo',
         'psycopg.adapt',
         'psycopg_pool',
-        # bcrypt
+        # bcrypt (extensión compilada; ver collect_all más abajo)
         'bcrypt',
+        'bcrypt._bcrypt',
         # waitress (servidor WSGI de producción)
         'waitress',
         # openpyxl para exportaciones
@@ -56,13 +61,14 @@ a = Analysis(
         'app',
         'app.auth',
         'app.config',
+        'app.version',
         'app.database',
         'app.license',
         'app.routes',
         'app.routes.pos',
         'app.routes.presupuestos',
         'app.routes.frontend',
-    ],
+    ] + bcrypt_hidden,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

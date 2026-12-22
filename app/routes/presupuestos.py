@@ -368,13 +368,43 @@ def cambiar_estado_presupuesto(presupuesto_id):
 @admin_required
 def convertir_presupuesto(presupuesto_id):
     datos = request.get_json(silent=True) or {}
+    if not isinstance(datos, dict):
+        return jsonify({"error": "Datos de conversión inválidos"}), 400
+    tipo_pago = datos.get("tipo_pago", "contado")
     metodo = datos.get("metodo_pago", "efectivo")
+    if tipo_pago not in ("contado", "credito"):
+        return jsonify({"error": "Tipo de pago inválido"}), 400
     if metodo not in ("efectivo", "transferencia"):
         return jsonify({"error": "Método de pago inválido"}), 400
-    try:
-        monto_recibido = _decimal(datos.get("monto_recibido", 0), "Monto recibido")
-    except ValueError as error:
-        return jsonify({"error": str(error)}), 400
+    if tipo_pago == "contado":
+        try:
+            monto_recibido = _decimal(datos.get("monto_recibido", 0), "Monto recibido")
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
+        abono_inicial = Decimal("0")
+        cuotas = []
+        cliente_data = {}
+    else:
+        try:
+            abono_inicial = _decimal(datos.get("abono_inicial", 0), "Abono inicial")
+            cliente_data = datos.get("cliente") or {}
+            cuotas_req = datos.get("cuotas") or []
+            if not isinstance(cliente_data, dict) or not isinstance(cuotas_req, list):
+                raise ValueError("Datos de cliente o cuotas inválidos")
+            cuotas = []
+            for cuota in cuotas_req:
+                if not isinstance(cuota, dict):
+                    raise ValueError("Cuota inválida")
+                monto = _decimal(cuota.get("monto"), "Monto de cuota")
+                try:
+                    vencimiento = date.fromisoformat(str(cuota.get("fecha_vencimiento", "")))
+                except ValueError as error:
+                    raise ValueError("Fecha de vencimiento inválida") from error
+                if monto <= 0 or vencimiento < date.today():
+                    raise ValueError("Cada cuota debe tener un monto positivo y una fecha vigente")
+                cuotas.append({"monto": monto, "fecha_vencimiento": vencimiento})
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
 
     db = get_db()
     try:
@@ -427,25 +457,107 @@ def convertir_presupuesto(presupuesto_id):
                     }), 409
 
             total = Decimal(str(presupuesto["total"]))
-            if metodo == "efectivo" and monto_recibido < total:
-                return jsonify({
-                    "error": f"El efectivo recibido debe cubrir el total de ${total:,.2f}"
-                }), 400
-            cambio = monto_recibido - total if metodo == "efectivo" else Decimal("0")
+            if tipo_pago == "contado":
+                if metodo == "efectivo" and monto_recibido < total:
+                    return jsonify({
+                        "error": f"El efectivo recibido debe cubrir el total de ${total:,.2f}"
+                    }), 400
+                cambio = monto_recibido - total if metodo == "efectivo" else Decimal("0")
+                cliente_id = presupuesto["cliente_id"]
+                saldo_credito = Decimal("0")
+            else:
+                if not total or abono_inicial >= total:
+                    raise ValueError("El abono inicial debe ser menor al total de la venta a crédito")
+                saldo_credito = total - abono_inicial
+                if not cuotas or sum((cuota["monto"] for cuota in cuotas), Decimal("0")) != saldo_credito:
+                    raise ValueError("La suma de las cuotas debe ser igual al saldo pendiente")
+
+                usar_cliente_presupuesto = datos.get("usar_cliente_presupuesto", True) is not False
+                if presupuesto["cliente_id"] and usar_cliente_presupuesto:
+                    cliente_id = presupuesto["cliente_id"]
+                else:
+                    nombre = str(cliente_data.get("nombre") or "").strip()
+                    telefono = str(cliente_data.get("telefono") or "").strip()
+                    numero = cliente_data.get("numero_cliente")
+                    if not nombre or not telefono:
+                        raise ValueError("El nombre y teléfono del cliente son obligatorios para vender a crédito")
+                    if len(nombre) > 150 or len(telefono) > 30:
+                        raise ValueError("Los datos del cliente exceden el máximo permitido")
+                    if numero not in (None, ""):
+                        if isinstance(numero, bool):
+                            raise ValueError("El número de cliente debe ser válido")
+                        try:
+                            numero = int(numero)
+                        except (TypeError, ValueError) as error:
+                            raise ValueError("El número de cliente debe ser válido") from error
+                        if not 0 < numero <= 2147483647:
+                            raise ValueError("El número de cliente debe ser válido")
+                        cur.execute(
+                            """UPDATE clientes
+                               SET nombre=%s, telefono=%s
+                               WHERE id=%s
+                               RETURNING id""",
+                            (nombre, telefono, numero),
+                        )
+                        cliente = cur.fetchone()
+                        if not cliente:
+                            raise ValueError(f"No existe el cliente número {numero}")
+                        cliente_id = cliente["id"]
+                    else:
+                        cur.execute(
+                            """INSERT INTO clientes (nombre, telefono)
+                               VALUES (%s,%s)
+                               RETURNING id""",
+                            (nombre, telefono),
+                        )
+                        cliente_id = cur.fetchone()["id"]
+                cambio = Decimal("0")
             cur.execute(
                 """INSERT INTO ventas
                    (usuario_id, tipo_venta, subtotal, descuento, total, tipo_pago,
                     cliente_id, metodo_pago, monto_recibido, cambio, notas)
-                   VALUES (%s,%s,%s,%s,%s,'contado',%s,%s,%s,%s,%s)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                    RETURNING id""",
                 (
                     request.user_id, presupuesto["tipo_venta"], presupuesto["subtotal"],
-                    presupuesto["descuento"], presupuesto["total"], presupuesto["cliente_id"],
-                    metodo, monto_recibido if metodo == "efectivo" else total,
+                    presupuesto["descuento"], presupuesto["total"], tipo_pago, cliente_id,
+                    metodo, monto_recibido if tipo_pago == "contado" and metodo == "efectivo"
+                    else (total if tipo_pago == "contado" else abono_inicial),
                     cambio, f"Convertida desde presupuesto {presupuesto['numero']}",
                 ),
             )
             venta_id = cur.fetchone()["id"]
+            if tipo_pago == "credito":
+                cur.execute(
+                    """INSERT INTO cuentas_cobrar
+                       (cliente_id, venta_id, origen, descripcion, total, saldo_pendiente, creada_por)
+                       VALUES (%s,%s,'venta',%s,%s,%s,%s)
+                       RETURNING id""",
+                    (
+                        cliente_id, venta_id, f"Factura #{venta_id}", total,
+                        saldo_credito, request.user_id,
+                    ),
+                )
+                cuenta_id = cur.fetchone()["id"]
+                for numero_cuota, cuota in enumerate(cuotas, start=1):
+                    cur.execute(
+                        """INSERT INTO cuotas_cartera
+                           (cuenta_id, numero, monto, fecha_vencimiento)
+                           VALUES (%s,%s,%s,%s)""",
+                        (cuenta_id, numero_cuota, cuota["monto"], cuota["fecha_vencimiento"]),
+                    )
+                if abono_inicial > 0:
+                    cur.execute(
+                        """INSERT INTO abonos_cartera
+                           (cuenta_id, usuario_id, monto, metodo_pago, notas,
+                            monto_efectivo, monto_transferencia)
+                           VALUES (%s,%s,%s,%s,'Abono inicial de factura',%s,%s)""",
+                        (
+                            cuenta_id, request.user_id, abono_inicial, metodo,
+                            abono_inicial if metodo == "efectivo" else 0,
+                            abono_inicial if metodo == "transferencia" else 0,
+                        ),
+                    )
             for linea in lineas:
                 cur.execute(
                     """INSERT INTO detalle_ventas
@@ -483,7 +595,14 @@ def convertir_presupuesto(presupuesto_id):
                 (venta_id, presupuesto_id),
             )
         db.commit()
+    except ValueError as error:
+        db.rollback()
+        return jsonify({"error": str(error)}), 400
     except Exception:
         db.rollback()
         return jsonify({"error": "No se pudo convertir el presupuesto"}), 500
-    return jsonify({"message": "Presupuesto convertido a venta", "venta_id": venta_id}), 200
+    return jsonify({
+        "message": "Presupuesto convertido a venta",
+        "venta_id": venta_id,
+        "saldo_pendiente": float(saldo_credito),
+    }), 200

@@ -12,6 +12,19 @@ function escapeHtml(str) {
 
 let _catalogoCompleto = [];
 
+// Stock vendible en el POS = stock de la bodega principal (de donde descuenta la venta).
+function stockVentaProducto(p) {
+    if (p.stock_venta !== undefined && p.stock_venta !== null) return Number(p.stock_venta);
+    const principal = (p.bodegas || []).find(b => b.principal);
+    return principal ? Number(principal.stock) : 0;
+}
+
+function bodegaVentaNombre(p) {
+    if (p.bodega_venta) return p.bodega_venta;
+    const principal = (p.bodegas || []).find(b => b.principal);
+    return principal?.bodega_nombre || "Principal";
+}
+
 async function cargarCatalogo() {
     try {
         const r = await fetch(`${API}/productos`, {
@@ -74,7 +87,14 @@ function renderCatalogo(lista) {
         return;
     }
     grid.innerHTML = lista.map(p => {
-        const sinStock = p.stock_actual <= 0;
+        // La venta descuenta de la bodega principal: solo ese stock se puede vender aquí.
+        const stockVenta = stockVentaProducto(p);
+        const stockTotal = Number(p.stock_total ?? p.stock_actual ?? 0);
+        const sinStock = stockVenta <= 0;
+        const otrasBodegas = stockTotal - stockVenta;
+        const avisoOtras = otrasBodegas > 0
+            ? `<div class="prod-stock" style="color:var(--muted);">+${escapeHtml(String(otrasBodegas))} en otras bodegas</div>`
+            : "";
         const talla    = p.talla ? `<div class="prod-talla">Talla ${escapeHtml(p.talla)}${p.color ? ' · ' + escapeHtml(p.color) : ''}</div>` : '';
         return `<div class="prod-card ${sinStock ? 'sin-stock' : ''}"
                      data-barcode="${escapeHtml(p.codigo_barras)}">
@@ -85,7 +105,8 @@ function renderCatalogo(lista) {
                 <span class="prod-precio-detal">$${escapeHtml(fmt(p.precio_detal))}</span>
                 <span class="prod-precio-may">Mayoreo $${escapeHtml(fmt(p.precio_mayoreo))} (×${escapeHtml(String(p.cantidad_minima_mayoreo))}+)</span>
             </div>
-            <div class="prod-stock">Stock: ${escapeHtml(String(p.stock_actual))} ${escapeHtml(p.unidad || '')}</div>
+            <div class="prod-stock">Disponible (${escapeHtml(bodegaVentaNombre(p))}): ${escapeHtml(String(stockVenta))} ${escapeHtml(p.unidad || '')}</div>
+            ${avisoOtras}
         </div>`;
     }).join("");
 
@@ -126,7 +147,7 @@ async function buscarPorBarcode(codigo) {
         if (r.status === 401) { logout(true); return; }
         if (r.status === 409) {
             const d = await r.json();
-            toast(`Sin stock: ${d.producto?.nombre || codigo}`, "error");
+            toast(`${d.error || "Sin stock"}: ${d.producto?.nombre || codigo}`, "error");
             return;
         }
         if (!r.ok) {
